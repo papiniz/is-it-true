@@ -5,6 +5,7 @@
 #include <iphlpapi.h>
 #include <winioctl.h>
 #include <cstring>
+#include <map>
 #include <set>
 #include <sstream>
 #include <vector>
@@ -81,89 +82,14 @@ void RunNetworkScanner(const ScanConfig& cfg, const EnvironmentBaseline& base, s
         return;
     }
 
-    int physical_checked = 0;
-    int mac_mismatches = 0;
-
-    for (auto* a = addrs; a != nullptr; a = a->Next) {
-        if (a->IfType != IF_TYPE_ETHERNET_CSMACD && a->IfType != IF_TYPE_IEEE80211) continue;
-        if (a->PhysicalAddressLength != 6) continue;
-
-        std::string desc = WideToUtf8(a->Description ? a->Description : L"");
-        std::string friendly = WideToUtf8(a->FriendlyName ? a->FriendlyName : L"");
-        if (IsVirtualOrTunnelAdapterDesc(ToLower(desc), ToLower(friendly))) continue;
-
-        physical_checked++;
-        std::string cur_mac = FormatMac(a->PhysicalAddress, 6);
-        std::string adapter_guid = a->AdapterName ? a->AdapterName : "";
-
-        std::string ndis_perm, ndis_cur;
-        bool got_perm = QueryNdisOidMac(adapter_guid, OID_802_3_PERMANENT_ADDRESS_LOCAL, ndis_perm);
-        bool got_cur = QueryNdisOidMac(adapter_guid, OID_802_3_CURRENT_ADDRESS_LOCAL, ndis_cur);
-
-        if (cfg.checks.network_permanent_vs_current_mac && got_perm && !ndis_perm.empty()) {
-            if (ndis_perm != cur_mac || (got_cur && ndis_perm != ndis_cur)) {
-                // Guard: Wi-Fi Random Hardware Addresses is an official Windows 10/11 privacy feature
-                if (a->IfType == IF_TYPE_IEEE80211) {
-                    EvidenceItem wifi_sup;
-                    wifi_sup.id = "NET_WIFI_MAC_DIFF_" + friendly;
-                    wifi_sup.layer = LayerId::NETWORK;
-                    wifi_sup.status = CheckStatus::SUPPRESSED;
-                    wifi_sup.title_en = "Wi-Fi adapter current MAC differs from burned-in MAC: " + friendly;
-                    wifi_sup.title_tr = "Wi-Fi bağdaştırıcısının güncel MAC'i kalıcı MAC'ten farklı: " + friendly;
-                    wifi_sup.detail_en = "Perm=" + ndis_perm + ", Current=" + cur_mac;
-                    wifi_sup.detail_tr = "Kalıcı=" + ndis_perm + ", Güncel=" + cur_mac;
-                    wifi_sup.suppression_reason_en = "Windows Wi-Fi Random Hardware Addresses can legitimately alter 802.11 MAC.";
-                    wifi_sup.suppression_reason_tr = "Windows Rastgele Donanım Adresleri özelliği Wi-Fi MAC'ini meşru olarak değiştirebilir.";
-                    out.push_back(wifi_sup);
-                } else {
-                    mac_mismatches++;
-                    EvidenceItem mm;
-                    mm.id = "NET_MAC_SPOOFED_" + friendly;
-                    mm.layer = LayerId::NETWORK;
-                    mm.status = base.is_vm ? CheckStatus::SUPPRESSED : CheckStatus::ANOMALY;
-                    mm.severity = Severity::HIGH;
-                    mm.title_en = "Physical Ethernet permanent MAC != active MAC: " + friendly;
-                    mm.title_tr = "Fiziksel Ethernet kalıcı MAC != aktif MAC: " + friendly;
-                    mm.detail_en = "Adapter '" + desc + "' Permanent=" + ndis_perm + ", Active=" + cur_mac;
-                    mm.detail_tr = "'" + desc + "' Kalıcı=" + ndis_perm + ", Aktif=" + cur_mac;
-                    mm.source_a = ndis_perm;
-                    mm.source_b = cur_mac;
-                    mm.weight = 0.78;
-                    mm.confidence = 0.90;
-                    if (base.is_vm) {
-                        mm.suppression_reason_en = "Virtual machine environment.";
-                        mm.suppression_reason_tr = "Sanal makine ortamı.";
-                    }
-                    out.push_back(mm);
-                }
-            }
-        }
-
-        if (cfg.checks.network_oui_laa_check) {
-            bool is_laa = (a->PhysicalAddress[0] & 0x02) != 0;
-            bool is_zero = (cur_mac == "00:00:00:00:00:00" || cur_mac == "FF:FF:FF:FF:FF:FF");
-            if (is_zero || (is_laa && a->IfType == IF_TYPE_ETHERNET_CSMACD)) {
-                EvidenceItem laa;
-                laa.id = "NET_LAA_OR_ZERO_MAC_" + friendly;
-                laa.layer = LayerId::NETWORK;
-                laa.status = base.is_vm ? CheckStatus::SUPPRESSED : CheckStatus::ANOMALY;
-                laa.severity = Severity::MEDIUM;
-                laa.title_en = "Locally Administered (LAA) or zero MAC on wired NIC: " + friendly;
-                laa.title_tr = "Kablolu ağ kartında Locally Administered (LAA) veya sıfır MAC: " + friendly;
-                laa.detail_en = "MAC=" + cur_mac + " (" + desc + ")";
-                laa.detail_tr = "MAC=" + cur_mac + " (" + desc + ")";
-                laa.weight = 0.55;
-                laa.confidence = 0.80;
-                if (base.is_vm) {
-                    laa.suppression_reason_en = "Virtual machine NICs commonly use LAA MACs.";
-                    laa.suppression_reason_tr = "Sanal makine ağ kartları genellikle LAA MAC kullanır.";
-                }
-                out.push_back(laa);
-            }
-        }
-    }
-
-    // Check Registry NetworkAddress overrides in NIC class
+    // Pre-collect Windows NIC Registry NetworkAddress overrides so we avoid triple-counting one setting
+    struct RegMacOverride {
+        std::string subkey;
+        std::string drv_desc;
+        std::string net_addr_norm;
+        bool matched_active_adapter = false;
+    };
+    std::vector<RegMacOverride> reg_overrides;
     if (cfg.checks.network_ndis_filters) {
         HKEY hNet = nullptr;
         const wchar_t* kNetClass = L"SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e972-e325-11ce-bfc1-08002be10318}";
@@ -179,25 +105,130 @@ void RunNetworkScanner(const ScanConfig& cfg, const EnvironmentBaseline& base, s
                 if (ReadRegString(HKEY_LOCAL_MACHINE, sk.c_str(), L"NetworkAddress", net_addr) && !Trim(net_addr).empty()) {
                     ReadRegString(HKEY_LOCAL_MACHINE, sk.c_str(), L"DriverDesc", drv_desc);
                     if (!IsVirtualOrTunnelAdapterDesc(ToLower(drv_desc), "")) {
-                        std::string key = drv_desc + "|" + ToUpper(Trim(net_addr));
-                        if (!seen_overrides.insert(key).second) continue;
-                        EvidenceItem ov;
-                        ov.id = "NET_REG_NETWORK_ADDRESS_" + WideToUtf8(sub);
-                        ov.layer = LayerId::NETWORK;
-                        ov.status = CheckStatus::ANOMALY;
-                        ov.severity = Severity::MEDIUM;
-                        ov.title_en = "Registry NetworkAddress MAC override present on " + drv_desc;
-                        ov.title_tr = "Kayıt defterinde NetworkAddress MAC ezmesi tanımlı: " + drv_desc;
-                        ov.detail_en = "NetworkAddress=" + net_addr;
-                        ov.detail_tr = "NetworkAddress=" + net_addr;
-                        ov.weight = 0.60;
-                        ov.confidence = 0.85;
-                        out.push_back(ov);
+                        std::string norm = NormalizeSerial(net_addr);
+                        std::string key = ToLower(drv_desc) + "|" + norm;
+                        if (seen_overrides.insert(key).second) {
+                            reg_overrides.push_back({WideToUtf8(sub), drv_desc, norm, false});
+                        }
                     }
                 }
             }
             RegCloseKey(hNet);
         }
+    }
+
+    int physical_checked = 0;
+    int mac_mismatches = 0;
+
+    for (auto* a = addrs; a != nullptr; a = a->Next) {
+        if (a->IfType != IF_TYPE_ETHERNET_CSMACD && a->IfType != IF_TYPE_IEEE80211) continue;
+        if (a->PhysicalAddressLength != 6) continue;
+
+        std::string desc = WideToUtf8(a->Description ? a->Description : L"");
+        std::string friendly = WideToUtf8(a->FriendlyName ? a->FriendlyName : L"");
+        if (IsVirtualOrTunnelAdapterDesc(ToLower(desc), ToLower(friendly))) continue;
+
+        physical_checked++;
+        std::string cur_mac = FormatMac(a->PhysicalAddress, 6);
+        std::string cur_norm = NormalizeSerial(cur_mac);
+        std::string adapter_guid = a->AdapterName ? a->AdapterName : "";
+
+        bool explained_by_reg = false;
+        for (auto& ro : reg_overrides) {
+            if (ToLower(ro.drv_desc) == ToLower(desc) && ro.net_addr_norm == cur_norm) {
+                explained_by_reg = true;
+                ro.matched_active_adapter = true;
+            }
+        }
+
+        std::string ndis_perm, ndis_cur;
+        bool got_perm = QueryNdisOidMac(adapter_guid, OID_802_3_PERMANENT_ADDRESS_LOCAL, ndis_perm);
+        bool got_cur = QueryNdisOidMac(adapter_guid, OID_802_3_CURRENT_ADDRESS_LOCAL, ndis_cur);
+        bool fired_mismatch_on_this_nic = false;
+
+        if (cfg.checks.network_permanent_vs_current_mac && got_perm && !ndis_perm.empty()) {
+            if (ndis_perm != cur_mac || (got_cur && ndis_perm != ndis_cur)) {
+                if (a->IfType == IF_TYPE_IEEE80211) {
+                    EvidenceItem wifi_sup;
+                    wifi_sup.id = "NET_WIFI_MAC_DIFF_" + friendly;
+                    wifi_sup.layer = LayerId::NETWORK;
+                    wifi_sup.status = CheckStatus::SUPPRESSED;
+                    wifi_sup.title_en = "Wi-Fi adapter current MAC differs from burned-in MAC: " + friendly;
+                    wifi_sup.title_tr = "Wi-Fi bağdaştırıcısının güncel MAC'i kalıcı MAC'ten farklı: " + friendly;
+                    wifi_sup.detail_en = "Perm=" + ndis_perm + ", Current=" + cur_mac;
+                    wifi_sup.detail_tr = "Kalıcı=" + ndis_perm + ", Güncel=" + cur_mac;
+                    wifi_sup.suppression_reason_en = "Windows Wi-Fi Random Hardware Addresses can legitimately alter 802.11 MAC.";
+                    wifi_sup.suppression_reason_tr = "Windows Rastgele Donanım Adresleri özelliği Wi-Fi MAC'ini meşru olarak değiştirebilir.";
+                    out.push_back(wifi_sup);
+                } else {
+                    mac_mismatches++;
+                    fired_mismatch_on_this_nic = true;
+                    EvidenceItem mm;
+                    mm.id = "NET_MAC_SPOOFED_" + friendly;
+                    mm.layer = LayerId::NETWORK;
+                    mm.status = base.is_vm ? CheckStatus::SUPPRESSED : CheckStatus::ANOMALY;
+                    mm.severity = explained_by_reg ? Severity::LOW : Severity::HIGH;
+                    mm.title_en = explained_by_reg
+                        ? ("Ethernet MAC overridden via Windows NetworkAddress: " + friendly)
+                        : ("Hidden NDIS Ethernet MAC mismatch (Permanent != Active): " + friendly);
+                    mm.title_tr = explained_by_reg
+                        ? ("Ethernet MAC Windows NetworkAddress ile değiştirilmiş: " + friendly)
+                        : ("Gizli NDIS Ethernet MAC uyuşmazlığı (Kalıcı != Aktif): " + friendly);
+                    mm.detail_en = "Adapter '" + desc + "' Permanent=" + ndis_perm + ", Active=" + cur_mac +
+                                   (explained_by_reg ? " (Matches Registry NetworkAddress setting)" : "");
+                    mm.detail_tr = "'" + desc + "' Kalıcı=" + ndis_perm + ", Aktif=" + cur_mac +
+                                   (explained_by_reg ? " (Kayıt defterindeki NetworkAddress ayarı ile eşleşiyor)" : "");
+                    mm.source_a = ndis_perm;
+                    mm.source_b = cur_mac;
+                    mm.weight = explained_by_reg ? 0.35 : 0.78;
+                    mm.confidence = explained_by_reg ? 0.80 : 0.90;
+                    if (base.is_vm) {
+                        mm.suppression_reason_en = "Virtual machine environment.";
+                        mm.suppression_reason_tr = "Sanal makine ortamı.";
+                    }
+                    out.push_back(mm);
+                }
+            }
+        }
+
+        // Only check LAA/Zero separately if we didn't already report a MAC mismatch on this exact NIC
+        if (cfg.checks.network_oui_laa_check && !fired_mismatch_on_this_nic) {
+            bool is_laa = (a->PhysicalAddress[0] & 0x02) != 0;
+            bool is_zero = (cur_mac == "00:00:00:00:00:00" || cur_mac == "FF:FF:FF:FF:FF:FF");
+            if (is_zero || (is_laa && a->IfType == IF_TYPE_ETHERNET_CSMACD)) {
+                EvidenceItem laa;
+                laa.id = "NET_LAA_OR_ZERO_MAC_" + friendly;
+                laa.layer = LayerId::NETWORK;
+                laa.status = base.is_vm ? CheckStatus::SUPPRESSED : CheckStatus::ANOMALY;
+                laa.severity = Severity::MEDIUM;
+                laa.title_en = "Locally Administered (LAA) or zero MAC on wired NIC: " + friendly;
+                laa.title_tr = "Kablolu ağ kartında Locally Administered (LAA) veya sıfır MAC: " + friendly;
+                laa.detail_en = "MAC=" + cur_mac + " (" + desc + ")";
+                laa.detail_tr = "MAC=" + cur_mac + " (" + desc + ")";
+                laa.weight = 0.50;
+                laa.confidence = 0.78;
+                if (base.is_vm) {
+                    laa.suppression_reason_en = "Virtual machine NICs commonly use LAA MACs.";
+                    laa.suppression_reason_tr = "Sanal makine ağ kartları genellikle LAA MAC kullanır.";
+                }
+                out.push_back(laa);
+            }
+        }
+    }
+
+    // Report any leftover Registry NetworkAddress entries on disconnected/inactive adapters as INFO
+    for (const auto& ro : reg_overrides) {
+        if (ro.matched_active_adapter) continue;
+        EvidenceItem ov;
+        ov.id = "NET_REG_NETWORK_ADDRESS_" + ro.subkey;
+        ov.layer = LayerId::NETWORK;
+        ov.status = CheckStatus::INFO;
+        ov.severity = Severity::NONE;
+        ov.title_en = "Inactive adapter has Registry NetworkAddress entry: " + ro.drv_desc;
+        ov.title_tr = "Aktif olmayan bağdaştırıcıda NetworkAddress kaydı: " + ro.drv_desc;
+        ov.detail_en = "NetworkAddress=" + ro.net_addr_norm;
+        ov.detail_tr = "NetworkAddress=" + ro.net_addr_norm;
+        out.push_back(ov);
     }
 
     // IPv6 Dhcpv6DUID MAC Leak & NDIS LWF Check

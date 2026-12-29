@@ -70,6 +70,7 @@ std::string BuildJsonReport(const ScanReport& report) {
         o << "      \"coverage_pct\": " << l.coverage_pct << ",\n";
         o << "      \"total\": " << l.checks_total << ",\n";
         o << "      \"passed\": " << l.checks_passed << ",\n";
+        o << "      \"manual_passed\": " << l.checks_manual_passed << ",\n";
         o << "      \"anomalies\": " << l.checks_anomalies << ",\n";
         o << "      \"suppressed\": " << l.checks_suppressed << ",\n";
         o << "      \"skipped\": " << l.checks_skipped << "\n";

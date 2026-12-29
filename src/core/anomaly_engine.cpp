@@ -53,6 +53,10 @@ void AnomalyEngine::Evaluate(ScanReport& report) {
                 sum.checks_passed++;
                 total_evaluated++;
                 break;
+            case CheckStatus::MANUAL_PASS:
+                sum.checks_manual_passed++;
+                total_evaluated++;
+                break;
             case CheckStatus::INFO:
                 sum.checks_info++;
                 total_evaluated++;

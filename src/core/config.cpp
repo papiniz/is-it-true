@@ -252,6 +252,12 @@ bool ParseCliArguments(int argc, char** argv, ScanConfig& config, std::string& e
         } else if (low == "--rules" && i + 1 < argc) {
             config.cli_mode = true;
             config.rules_path = argv[++i];
+        } else if (low == "--allowlist" && i + 1 < argc) {
+            config.cli_mode = true;
+            config.allowlist_path = argv[++i];
+        } else if (low == "--pass-id" && i + 1 < argc) {
+            config.cli_mode = true;
+            config.manual_pass_ids.push_back(argv[++i]);
         } else if (low == "--save-baseline" && i + 1 < argc) {
             config.cli_mode = true;
             config.save_baseline_path = argv[++i];

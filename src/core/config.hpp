@@ -86,6 +86,8 @@ struct ScanConfig {
     bool redact_pii = false;
     bool redact_hashes = false;
     std::string rules_path;
+    std::string allowlist_path;
+    std::vector<std::string> manual_pass_ids;
     std::string out_json_path;
     std::string out_html_path;
     std::string save_baseline_path;

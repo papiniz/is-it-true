@@ -72,6 +72,7 @@ add_library(is_it_true_core STATIC
     src/core/rules_loader.cpp
     src/core/redactor.cpp
     src/core/driver_manager.cpp
+    src/core/allowlist.cpp
     src/scanners/efi_scanner.cpp
     src/scanners/bios_acpi_scanner.cpp
     src/scanners/kernel_scanner.cpp

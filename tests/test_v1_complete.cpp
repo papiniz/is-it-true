@@ -1,10 +1,13 @@
 #include "doctest/doctest.h"
+#include "core/allowlist.hpp"
+#include "core/anomaly_engine.hpp"
 #include "core/config.hpp"
 #include "core/redactor.hpp"
 #include "core/rules_loader.hpp"
 #include "scanners/deep_forensics_scanner.hpp"
 
 #include <cstring>
+#include <filesystem>
 #include <vector>
 
 using namespace isittrue;
@@ -82,4 +85,36 @@ TEST_CASE("ScanConfig: v1.0 optional toggles and redact CLI flags") {
     CHECK_FALSE(cfg.redact_hashes);
     CHECK_FALSE(cfg.checks.deep_usn_journal);
     CHECK(cfg.preset == ScanPreset::Custom);
+}
+
+TEST_CASE("Allowlist & MANUAL_PASS: manually passing an anomaly recalculates score to CLEAN") {
+    ScanReport rep;
+    EvidenceItem a;
+    a.id = "NET_MAC_SPOOFED_Ethernet";
+    a.layer = LayerId::NETWORK;
+    a.status = CheckStatus::ANOMALY;
+    a.weight = 0.78;
+    a.confidence = 0.90;
+
+    EvidenceItem ok;
+    ok.id = "BIOS_OK";
+    ok.layer = LayerId::BIOS;
+    ok.status = CheckStatus::PASS;
+
+    rep.items = {a, ok};
+    AnomalyEngine::Evaluate(rep);
+    CHECK(rep.global_anomaly_ratio_pct > 0.0);
+
+    std::string tmp_al = (std::filesystem::temp_directory_path() / "isittrue_allowlist_test.json").string();
+    std::set<std::string> ids = {"NET_MAC_SPOOFED_Ethernet"};
+    REQUIRE(AllowlistManager::SaveIds(ids, tmp_al));
+    auto loaded = AllowlistManager::LoadIds(tmp_al);
+    CHECK(loaded.count("NET_MAC_SPOOFED_Ethernet") == 1);
+
+    AllowlistManager::ApplyToReport(rep, loaded);
+    AnomalyEngine::Evaluate(rep);
+    CHECK(rep.items[0].status == CheckStatus::MANUAL_PASS);
+    CHECK(rep.global_anomaly_ratio_pct == doctest::Approx(0.0));
+    CHECK(rep.verdict == Verdict::CLEAN);
+    std::filesystem::remove(tmp_al);
 }

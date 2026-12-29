@@ -65,6 +65,7 @@ void PrintConsoleReport(const ScanReport& report, Language lang) {
                   << " | " << Tr(lang, "Anomaly", "Tuhaflık") << ": " << std::right << std::setw(5)
                   << std::fixed << std::setprecision(1) << ls.anomaly_ratio_pct << "%"
                   << " | Pass=" << ls.checks_passed
+                  << " ManPass=" << ls.checks_manual_passed
                   << " Anom=" << ls.checks_anomalies
                   << " Sup=" << ls.checks_suppressed
                   << " Skip=" << ls.checks_skipped << "\n";
@@ -74,7 +75,7 @@ void PrintConsoleReport(const ScanReport& report, Language lang) {
     for (const auto& item : report.items) {
         const char* col = G;
         if (item.status == CheckStatus::ANOMALY) col = "\x1b[91m";
-        else if (item.status == CheckStatus::PASS) col = "\x1b[92m";
+        else if (item.status == CheckStatus::PASS || item.status == CheckStatus::MANUAL_PASS) col = "\x1b[92m";
         else if (item.status == CheckStatus::SUPPRESSED) col = "\x1b[93m";
         else if (item.status == CheckStatus::SKIPPED) col = "\x1b[90m";
 

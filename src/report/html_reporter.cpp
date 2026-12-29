@@ -102,7 +102,7 @@ std::string BuildHtmlReport(const ScanReport& report, Language lang) {
       << "th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--border);vertical-align:top;}\n"
       << "th{color:var(--muted);font-weight:600;}\n"
       << ".st-ANOMALY,.st-ANOMALİ{color:#ff7b72;font-weight:700;}\n"
-      << ".st-PASS,.st-GEÇTİ{color:#3fb950;font-weight:700;}\n"
+      << ".st-PASS,.st-GEÇTİ,.st-MANUAL\\ PASS,.st-MANUEL\\ GEÇİLDİ{color:#3fb950;font-weight:700;}\n"
       << ".st-SUPPRESSED,.st-BASTIRILDI{color:#d29922;font-weight:700;}\n"
       << ".st-SKIPPED,.st-ATLANDI{color:#8b949e;}\n"
       << ".filters button{background:#21262d;color:var(--text);border:1px solid var(--border);padding:6px 12px;border-radius:8px;cursor:pointer;margin-right:6px;}\n"
@@ -150,6 +150,7 @@ std::string BuildHtmlReport(const ScanReport& report, Language lang) {
           << HtmlEscape(LayerName(l.layer, lang)) << "</span><strong>" << l.anomaly_ratio_pct << "%</strong></div>"
           << "<div class=\"bar-bg\"><div class=\"bar-fg\" style=\"width:" << l.anomaly_ratio_pct << "%;background:" << lc << "\"></div></div>"
           << "<div style=\"font-size:11px;color:var(--muted);margin-top:4px\">Pass=" << l.checks_passed
+          << " | ManPass=" << l.checks_manual_passed
           << " | Anom=" << l.checks_anomalies << " | Sup=" << l.checks_suppressed << " | Skip=" << l.checks_skipped << "</div></div>\n";
     }
     o << "</div></div>\n";

@@ -1,4 +1,5 @@
 #include "gui/imgui_app.hpp"
+#include "core/allowlist.hpp"
 #include "core/anomaly_engine.hpp"
 #include "core/driver_manager.hpp"
 #include "core/fingerprint_engine.hpp"
@@ -21,9 +22,12 @@
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb_image.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
+#include <map>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -211,14 +215,28 @@ ImVec4 VerdictColorVec(Verdict v) {
 
 ImVec4 StatusColorVec(CheckStatus st) {
     switch (st) {
-        case CheckStatus::PASS:       return ImVec4(0.25f, 0.75f, 0.35f, 1.0f);
-        case CheckStatus::INFO:       return ImVec4(0.40f, 0.68f, 0.96f, 1.0f);
-        case CheckStatus::ANOMALY:    return ImVec4(0.97f, 0.34f, 0.31f, 1.0f);
-        case CheckStatus::SUPPRESSED: return ImVec4(0.85f, 0.64f, 0.15f, 1.0f);
-        case CheckStatus::SKIPPED:    return ImVec4(0.55f, 0.58f, 0.62f, 1.0f);
-        case CheckStatus::ERR:        return ImVec4(0.90f, 0.40f, 0.40f, 1.0f);
+        case CheckStatus::PASS:        return ImVec4(0.25f, 0.75f, 0.35f, 1.0f);
+        case CheckStatus::MANUAL_PASS: return ImVec4(0.30f, 0.82f, 0.68f, 1.0f);
+        case CheckStatus::INFO:        return ImVec4(0.40f, 0.68f, 0.96f, 1.0f);
+        case CheckStatus::ANOMALY:     return ImVec4(0.97f, 0.34f, 0.31f, 1.0f);
+        case CheckStatus::SUPPRESSED:  return ImVec4(0.85f, 0.64f, 0.15f, 1.0f);
+        case CheckStatus::SKIPPED:     return ImVec4(0.55f, 0.58f, 0.62f, 1.0f);
+        case CheckStatus::ERR:         return ImVec4(0.90f, 0.40f, 0.40f, 1.0f);
     }
     return ImVec4(0.9f, 0.9f, 0.9f, 1.0f);
+}
+
+int StatusSortRank(CheckStatus st) {
+    switch (st) {
+        case CheckStatus::ANOMALY:     return 0;
+        case CheckStatus::MANUAL_PASS: return 1;
+        case CheckStatus::PASS:        return 2;
+        case CheckStatus::SUPPRESSED:  return 3;
+        case CheckStatus::INFO:        return 4;
+        case CheckStatus::SKIPPED:     return 5;
+        case CheckStatus::ERR:         return 6;
+    }
+    return 7;
 }
 
 std::string NativeFileDialog(HWND owner, bool save_mode, const wchar_t* filter, const wchar_t* def_ext, const wchar_t* def_name) {
@@ -299,7 +317,11 @@ int RunImGuiApp(ScanConfig initial_config) {
     ScanReport current_report;
     bool has_report = false;
     std::string export_banner;
-    int status_filter = 0; // 0=All, 1=Anomalies, 2=Suppressed, 3=Pass, 4=Skipped
+    int status_filter = 0; // 0=All, 1=Anomalies, 2=ManualPass, 3=Suppressed, 4=Pass, 5=Skipped
+    bool group_by_category = true;
+    bool hide_info_suppressed = false;
+    std::set<std::string> manual_pass_ids = AllowlistManager::LoadIds(cfg.allowlist_path);
+    std::map<std::string, CheckStatus> pre_manual_status;
     char search_buf[128]{};
     std::thread worker;
 
@@ -309,6 +331,7 @@ int RunImGuiApp(ScanConfig initial_config) {
         is_scanning = true;
         prog_step = 0;
         ScanConfig scan_copy = cfg;
+        scan_copy.manual_pass_ids.assign(manual_pass_ids.begin(), manual_pass_ids.end());
         worker = std::thread([&, scan_copy]() {
             ScanReport rep = ExecuteScan(scan_copy, [&](int step, int total, const std::string& msg) {
                 prog_step = step;
@@ -588,7 +611,7 @@ int RunImGuiApp(ScanConfig initial_config) {
                         ImGui::Columns(1);
                     }
 
-                    // Evidence Filter & Table
+                    // Evidence Filter, Grouping & Manual Pass Controls
                     ImGui::Separator();
                     auto FltBtn = [&](const char* lbl, int idx) {
                         if (status_filter == idx) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.31f, 0.43f, 0.96f, 1.0f));
@@ -598,52 +621,201 @@ int RunImGuiApp(ScanConfig initial_config) {
                     };
                     FltBtn(Tr(lang, "All", "Tümü"), 0);
                     FltBtn(Tr(lang, "Anomalies", "Anomaliler"), 1);
-                    FltBtn(Tr(lang, "Suppressed", "Bastırılanlar"), 2);
-                    FltBtn(Tr(lang, "Passed", "Geçenler"), 3);
-                    FltBtn(Tr(lang, "Skipped", "Atlananlar"), 4);
-                    ImGui::SetNextItemWidth(220);
+                    FltBtn(Tr(lang, "Manual Pass", "Manuel Geçilen"), 2);
+                    FltBtn(Tr(lang, "Suppressed", "Bastırılanlar"), 3);
+                    FltBtn(Tr(lang, "Passed", "Geçenler"), 4);
+                    FltBtn(Tr(lang, "Skipped", "Atlananlar"), 5);
+                    ImGui::SetNextItemWidth(175);
                     ImGui::InputTextWithHint("##Search", Tr(lang, "Filter text...", "Ara..."), search_buf, sizeof(search_buf));
 
-                    if (ImGui::BeginTable("##EvidenceTable", 4,
-                        ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_Resizable | ImGuiTableFlags_ScrollY)) {
-                        ImGui::TableSetupColumn(Tr(lang, "Status", "Durum"), ImGuiTableColumnFlags_WidthFixed, 105.0f);
-                        ImGui::TableSetupColumn(Tr(lang, "Layer", "Katman"), ImGuiTableColumnFlags_WidthFixed, 175.0f);
-                        ImGui::TableSetupColumn(Tr(lang, "Check", "Kontrol"), ImGuiTableColumnFlags_WidthStretch, 0.45f);
-                        ImGui::TableSetupColumn(Tr(lang, "Details", "Detaylar"), ImGuiTableColumnFlags_WidthStretch, 0.55f);
-                        ImGui::TableHeadersRow();
-
-                        std::string q = ToLower(search_buf);
-                        for (const auto& it : rep_copy.items) {
-                            if (status_filter == 1 && it.status != CheckStatus::ANOMALY) continue;
-                            if (status_filter == 2 && it.status != CheckStatus::SUPPRESSED) continue;
-                            if (status_filter == 3 && it.status != CheckStatus::PASS) continue;
-                            if (status_filter == 4 && it.status != CheckStatus::SKIPPED) continue;
-
-                            std::string title = TrStr(lang, it.title_en, it.title_tr);
-                            std::string det = TrStr(lang, it.detail_en, it.detail_tr);
-                            if (!q.empty()) {
-                                if (ToLower(title).find(q) == std::string::npos &&
-                                    ToLower(det).find(q) == std::string::npos &&
-                                    ToLower(it.id).find(q) == std::string::npos) {
-                                    continue;
-                                }
-                            }
-
-                            ImGui::TableNextRow();
-                            ImGui::TableSetColumnIndex(0);
-                            ImGui::TextColored(StatusColorVec(it.status), "%s", StatusName(it.status, lang));
-                            ImGui::TableSetColumnIndex(1);
-                            ImGui::TextUnformatted(LayerName(it.layer, lang));
-                            ImGui::TableSetColumnIndex(2);
-                            ImGui::TextWrapped("%s", title.c_str());
-                            ImGui::TableSetColumnIndex(3);
-                            ImGui::TextWrapped("%s", det.c_str());
-                            if (!it.suppression_reason_en.empty()) {
-                                ImGui::TextColored(ImVec4(0.85f, 0.64f, 0.15f, 1.0f), "(%s)",
-                                                   TrStr(lang, it.suppression_reason_en, it.suppression_reason_tr).c_str());
+                    ImGui::Checkbox(Tr(lang, "Categorize by Layer", "Katmana Göre Kategorize Et"), &group_by_category);
+                    ImGui::SameLine();
+                    ImGui::Checkbox(Tr(lang, "Hide Info / Suppressed", "Bilgi / Bastırılanları Gizle"), &hide_info_suppressed);
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton(Tr(lang, "Save Allowlist", "İzin Listesini Kaydet"))) {
+                        if (AllowlistManager::SaveIds(manual_pass_ids, cfg.allowlist_path)) {
+                            export_banner = Tr(lang, "Allowlist saved (allowlist.json)", "İzin listesi kaydedildi (allowlist.json)");
+                        }
+                    }
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton(Tr(lang, "Clear Manual Passes", "Manuel Geçişleri Temizle"))) {
+                        std::lock_guard<std::mutex> lk(state_mtx);
+                        manual_pass_ids.clear();
+                        for (auto& it : current_report.items) {
+                            if (it.status == CheckStatus::MANUAL_PASS) {
+                                auto prev = pre_manual_status.find(it.id);
+                                it.status = (prev != pre_manual_status.end()) ? prev->second
+                                            : (it.weight > 0.0 ? CheckStatus::ANOMALY : CheckStatus::INFO);
+                                it.suppression_reason_en.clear();
+                                it.suppression_reason_tr.clear();
                             }
                         }
-                        ImGui::EndTable();
+                        AnomalyEngine::Evaluate(current_report);
+                        export_banner = Tr(lang, "Cleared manual passes", "Manuel geçişler temizlendi");
+                    }
+
+                    std::string q = ToLower(search_buf);
+                    auto MatchesFilters = [&](const EvidenceItem& it) -> bool {
+                        if (status_filter == 1 && it.status != CheckStatus::ANOMALY) return false;
+                        if (status_filter == 2 && it.status != CheckStatus::MANUAL_PASS) return false;
+                        if (status_filter == 3 && it.status != CheckStatus::SUPPRESSED) return false;
+                        if (status_filter == 4 && it.status != CheckStatus::PASS) return false;
+                        if (status_filter == 5 && it.status != CheckStatus::SKIPPED) return false;
+                        if (hide_info_suppressed && status_filter == 0 &&
+                            (it.status == CheckStatus::INFO || it.status == CheckStatus::SUPPRESSED)) {
+                            return false;
+                        }
+                        if (!q.empty()) {
+                            std::string title = TrStr(lang, it.title_en, it.title_tr);
+                            std::string det = TrStr(lang, it.detail_en, it.detail_tr);
+                            if (ToLower(title).find(q) == std::string::npos &&
+                                ToLower(det).find(q) == std::string::npos &&
+                                ToLower(it.id).find(q) == std::string::npos) {
+                                return false;
+                            }
+                        }
+                        return true;
+                    };
+
+                    std::string toggle_pass_id;
+                    bool toggle_to_pass = true;
+
+                    auto RenderItemRow = [&](const EvidenceItem& it, int row_uid) {
+                        std::string title = TrStr(lang, it.title_en, it.title_tr);
+                        std::string det = TrStr(lang, it.detail_en, it.detail_tr);
+                        ImGui::TableNextRow();
+                        ImGui::TableSetColumnIndex(0);
+                        ImGui::TextColored(StatusColorVec(it.status), "%s", StatusName(it.status, lang));
+                        ImGui::TableSetColumnIndex(1);
+                        ImGui::TextUnformatted(LayerName(it.layer, lang));
+                        ImGui::TableSetColumnIndex(2);
+                        ImGui::TextWrapped("%s", title.c_str());
+                        ImGui::TableSetColumnIndex(3);
+                        ImGui::TextWrapped("%s", det.c_str());
+                        if (!it.suppression_reason_en.empty()) {
+                            ImGui::TextColored(ImVec4(0.85f, 0.64f, 0.15f, 1.0f), "(%s)",
+                                               TrStr(lang, it.suppression_reason_en, it.suppression_reason_tr).c_str());
+                        }
+                        ImGui::TableSetColumnIndex(4);
+                        if (it.status == CheckStatus::ANOMALY) {
+                            if (ImGui::SmallButton((std::string(Tr(lang, "Pass##", "Geç##")) + std::to_string(row_uid)).c_str())) {
+                                toggle_pass_id = it.id;
+                                toggle_to_pass = true;
+                            }
+                        } else if (it.status == CheckStatus::MANUAL_PASS) {
+                            if (ImGui::SmallButton((std::string(Tr(lang, "Restore##", "Geri Al##")) + std::to_string(row_uid)).c_str())) {
+                                toggle_pass_id = it.id;
+                                toggle_to_pass = false;
+                            }
+                        }
+                    };
+
+                    ImGui::BeginChild("##FindingsScroll", ImVec2(0, 0), false);
+                    if (group_by_category) {
+                        // Order layers so layers with anomalies appear first
+                        std::vector<const LayerSummary*> ordered_layers;
+                        for (const auto& l : rep_copy.layer_summaries) {
+                            if (l.checks_total > 0) ordered_layers.push_back(&l);
+                        }
+                        std::sort(ordered_layers.begin(), ordered_layers.end(),
+                                  [](const LayerSummary* a, const LayerSummary* b) {
+                                      if (a->checks_anomalies != b->checks_anomalies)
+                                          return a->checks_anomalies > b->checks_anomalies;
+                                      return a->anomaly_ratio_pct > b->anomaly_ratio_pct;
+                                  });
+
+                        int uid = 0;
+                        for (const LayerSummary* l : ordered_layers) {
+                            std::vector<const EvidenceItem*> layer_items;
+                            for (const auto& it : rep_copy.items) {
+                                if (it.layer == l->layer && MatchesFilters(it)) {
+                                    layer_items.push_back(&it);
+                                }
+                            }
+                            if (layer_items.empty()) continue;
+
+                            std::sort(layer_items.begin(), layer_items.end(),
+                                      [](const EvidenceItem* a, const EvidenceItem* b) {
+                                          return StatusSortRank(a->status) < StatusSortRank(b->status);
+                                      });
+
+                            char hdr[256];
+                            std::snprintf(hdr, sizeof(hdr), "%s  |  %.1f%%  (Anom: %d, Pass: %d, ManPass: %d, Sup: %d)###Cat_%d",
+                                          LayerName(l->layer, lang), l->anomaly_ratio_pct,
+                                          l->checks_anomalies, l->checks_passed, l->checks_manual_passed, l->checks_suppressed,
+                                          static_cast<int>(l->layer));
+                            ImGuiTreeNodeFlags flags = (l->checks_anomalies > 0 || status_filter != 0 || !q.empty())
+                                                       ? ImGuiTreeNodeFlags_DefaultOpen : 0;
+                            if (l->checks_anomalies > 0) {
+                                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.98f, 0.45f, 0.42f, 1.0f));
+                            }
+                            bool open = ImGui::CollapsingHeader(hdr, flags);
+                            if (l->checks_anomalies > 0) {
+                                ImGui::PopStyleColor();
+                            }
+                            if (open) {
+                                std::string tbl_id = "##CatTbl_" + std::to_string(static_cast<int>(l->layer));
+                                if (ImGui::BeginTable(tbl_id.c_str(), 5,
+                                    ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_Resizable)) {
+                                    ImGui::TableSetupColumn(Tr(lang, "Status", "Durum"), ImGuiTableColumnFlags_WidthFixed, 115.0f);
+                                    ImGui::TableSetupColumn(Tr(lang, "Layer", "Katman"), ImGuiTableColumnFlags_WidthFixed, 145.0f);
+                                    ImGui::TableSetupColumn(Tr(lang, "Check", "Kontrol"), ImGuiTableColumnFlags_WidthStretch, 0.42f);
+                                    ImGui::TableSetupColumn(Tr(lang, "Details", "Detaylar"), ImGuiTableColumnFlags_WidthStretch, 0.58f);
+                                    ImGui::TableSetupColumn(Tr(lang, "Action", "İşlem"), ImGuiTableColumnFlags_WidthFixed, 82.0f);
+                                    ImGui::TableHeadersRow();
+                                    for (const auto* pit : layer_items) {
+                                        RenderItemRow(*pit, uid++);
+                                    }
+                                    ImGui::EndTable();
+                                }
+                            }
+                        }
+                    } else {
+                        std::vector<const EvidenceItem*> flat_items;
+                        for (const auto& it : rep_copy.items) {
+                            if (MatchesFilters(it)) flat_items.push_back(&it);
+                        }
+                        std::sort(flat_items.begin(), flat_items.end(),
+                                  [](const EvidenceItem* a, const EvidenceItem* b) {
+                                      return StatusSortRank(a->status) < StatusSortRank(b->status);
+                                  });
+                        if (ImGui::BeginTable("##EvidenceTable", 5,
+                            ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_Resizable | ImGuiTableFlags_ScrollY)) {
+                            ImGui::TableSetupColumn(Tr(lang, "Status", "Durum"), ImGuiTableColumnFlags_WidthFixed, 115.0f);
+                            ImGui::TableSetupColumn(Tr(lang, "Layer", "Katman"), ImGuiTableColumnFlags_WidthFixed, 165.0f);
+                            ImGui::TableSetupColumn(Tr(lang, "Check", "Kontrol"), ImGuiTableColumnFlags_WidthStretch, 0.42f);
+                            ImGui::TableSetupColumn(Tr(lang, "Details", "Detaylar"), ImGuiTableColumnFlags_WidthStretch, 0.58f);
+                            ImGui::TableSetupColumn(Tr(lang, "Action", "İşlem"), ImGuiTableColumnFlags_WidthFixed, 82.0f);
+                            ImGui::TableHeadersRow();
+                            int uid = 0;
+                            for (const auto* pit : flat_items) {
+                                RenderItemRow(*pit, uid++);
+                            }
+                            ImGui::EndTable();
+                        }
+                    }
+                    ImGui::EndChild();
+
+                    if (!toggle_pass_id.empty()) {
+                        std::lock_guard<std::mutex> lk(state_mtx);
+                        for (auto& it : current_report.items) {
+                            if (it.id == toggle_pass_id) {
+                                if (toggle_to_pass) {
+                                    pre_manual_status[it.id] = it.status;
+                                    it.status = CheckStatus::MANUAL_PASS;
+                                    it.suppression_reason_en = "Manually passed by user.";
+                                    it.suppression_reason_tr = "Kullanıcı tarafından manuel geçildi.";
+                                    manual_pass_ids.insert(it.id);
+                                } else {
+                                    auto prev = pre_manual_status.find(it.id);
+                                    it.status = (prev != pre_manual_status.end()) ? prev->second : CheckStatus::ANOMALY;
+                                    it.suppression_reason_en.clear();
+                                    it.suppression_reason_tr.clear();
+                                    manual_pass_ids.erase(it.id);
+                                }
+                            }
+                        }
+                        AnomalyEngine::Evaluate(current_report);
                     }
                     ImGui::EndTabItem();
                 }

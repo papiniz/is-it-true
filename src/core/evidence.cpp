@@ -20,12 +20,13 @@ const char* LayerName(LayerId layer, Language lang) {
 
 const char* StatusName(CheckStatus st, Language lang) {
     switch (st) {
-        case CheckStatus::PASS:       return Tr(lang, "PASS", "GEÇTİ");
-        case CheckStatus::INFO:       return Tr(lang, "INFO", "BİLGİ");
-        case CheckStatus::ANOMALY:    return Tr(lang, "ANOMALY", "ANOMALİ");
-        case CheckStatus::SUPPRESSED: return Tr(lang, "SUPPRESSED", "BASTIRILDI");
-        case CheckStatus::SKIPPED:    return Tr(lang, "SKIPPED", "ATLANDI");
-        case CheckStatus::ERR:        return Tr(lang, "ERROR", "HATA");
+        case CheckStatus::PASS:        return Tr(lang, "PASS", "GEÇTİ");
+        case CheckStatus::MANUAL_PASS: return Tr(lang, "MANUAL PASS", "MANUEL GEÇİLDİ");
+        case CheckStatus::INFO:        return Tr(lang, "INFO", "BİLGİ");
+        case CheckStatus::ANOMALY:     return Tr(lang, "ANOMALY", "ANOMALİ");
+        case CheckStatus::SUPPRESSED:  return Tr(lang, "SUPPRESSED", "BASTIRILDI");
+        case CheckStatus::SKIPPED:     return Tr(lang, "SKIPPED", "ATLANDI");
+        case CheckStatus::ERR:         return Tr(lang, "ERROR", "HATA");
     }
     return "INFO";
 }

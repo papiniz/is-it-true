@@ -1,4 +1,5 @@
 #include "scanners/scanners.hpp"
+#include "core/allowlist.hpp"
 #include "core/anomaly_engine.hpp"
 #include "core/environment_classifier.hpp"
 #include "core/fingerprint_engine.hpp"
@@ -77,6 +78,12 @@ ScanReport ExecuteScan(const ScanConfig& cfg, ProgressCallback on_progress) {
 
     if (cfg.simulate_spoof_fixture) {
         InjectSimulatedSpoofFixture(report);
+        auto allow_ids = AllowlistManager::LoadIds(cfg.allowlist_path);
+        for (const auto& pid : cfg.manual_pass_ids) {
+            if (!pid.empty()) allow_ids.insert(pid);
+        }
+        AllowlistManager::ApplyToReport(report, allow_ids);
+
         AnomalyEngine::Evaluate(report);
         report.duration_ms = 5;
         return report;
@@ -152,6 +159,12 @@ ScanReport ExecuteScan(const ScanConfig& cfg, ProgressCallback on_progress) {
             cfg.checks.deep_usn_journal) {
             RunDeepForensicsScanner(cfg, report.baseline, report.items);
         }
+
+        auto allow_ids = AllowlistManager::LoadIds(cfg.allowlist_path);
+        for (const auto& pid : cfg.manual_pass_ids) {
+            if (!pid.empty()) allow_ids.insert(pid);
+        }
+        AllowlistManager::ApplyToReport(report, allow_ids);
 
         AnomalyEngine::Evaluate(report);
     }

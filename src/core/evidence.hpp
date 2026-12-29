@@ -24,6 +24,7 @@ enum class LayerId {
 
 enum class CheckStatus {
     PASS,
+    MANUAL_PASS,
     INFO,
     ANOMALY,
     SUPPRESSED,
@@ -91,6 +92,7 @@ struct LayerSummary {
     double coverage_pct = 0.0;        // [0, 100]
     int checks_total = 0;
     int checks_passed = 0;
+    int checks_manual_passed = 0;
     int checks_info = 0;
     int checks_anomalies = 0;
     int checks_suppressed = 0;
