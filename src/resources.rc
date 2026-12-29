@@ -1,0 +1,4 @@
+#include "resource.h"
+
+IDI_APP_ICON ICON "../Assets/logo.ico"
+IDR_LOGO_PNG RCDATA "../Assets/logo.png"

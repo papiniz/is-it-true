@@ -1,0 +1,31 @@
+# Build artifacts
+build/
+out/
+driver/out/
+cmake-build-*/
+.vs/
+*.user
+*.suo
+*.sln
+*.vcxproj*
+!driver/*.vcxproj
+
+# Compiled binaries & reports
+*.exe
+*.dll
+*.sys
+*.pdb
+*.obj
+*.lib
+*.exp
+*.ilk
+*.log
+report.json
+report.html
+*.dmp
+
+# IDE / OS
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini
