@@ -3,6 +3,7 @@
 #include "core/utils.hpp"
 
 #include <windows.h>
+#include <tlhelp32.h>
 #include <cstring>
 #include <vector>
 
@@ -91,96 +92,176 @@ InlineHookCheckResult AnalyzePrologueBytes(
 }
 
 void RunMemoryHooksScanner(const ScanConfig& cfg, const EnvironmentBaseline&, std::vector<EvidenceItem>& out) {
-    if (!cfg.checks.api_inline_hooks) return;
+    if (cfg.checks.api_inline_hooks) {
+        struct TargetApi {
+            const wchar_t* dll_name;
+            const char* func_name;
+        };
+        static const TargetApi kTargets[] = {
+            {L"ntdll.dll",    "NtDeviceIoControlFile"},
+            {L"ntdll.dll",    "NtQuerySystemInformation"},
+            {L"ntdll.dll",    "NtOpenKey"},
+            {L"kernel32.dll", "GetSystemFirmwareTable"},
+            {L"kernel32.dll", "GetVolumeInformationW"},
+            {L"iphlpapi.dll", "GetAdaptersAddresses"}
+        };
 
-    struct TargetApi {
-        const wchar_t* dll_name;
-        const char* func_name;
-    };
-    static const TargetApi kTargets[] = {
-        {L"ntdll.dll",    "NtDeviceIoControlFile"},
-        {L"ntdll.dll",    "NtQuerySystemInformation"},
-        {L"ntdll.dll",    "NtOpenKey"},
-        {L"kernel32.dll", "GetSystemFirmwareTable"},
-        {L"kernel32.dll", "GetVolumeInformationW"},
-        {L"iphlpapi.dll", "GetAdaptersAddresses"}
-    };
+        wchar_t sys_dir[MAX_PATH]{};
+        GetSystemDirectoryW(sys_dir, MAX_PATH);
 
-    wchar_t sys_dir[MAX_PATH]{};
-    GetSystemDirectoryW(sys_dir, MAX_PATH);
+        int checked = 0;
+        int suspicious_hooks = 0;
+        int trusted_edr_hooks = 0;
 
-    int checked = 0;
-    int suspicious_hooks = 0;
-    int trusted_edr_hooks = 0;
+        for (const auto& t : kTargets) {
+            HMODULE hMod = GetModuleHandleW(t.dll_name);
+            if (!hMod) hMod = LoadLibraryW(t.dll_name);
+            if (!hMod) continue;
 
-    for (const auto& t : kTargets) {
-        HMODULE hMod = GetModuleHandleW(t.dll_name);
-        if (!hMod) hMod = LoadLibraryW(t.dll_name);
-        if (!hMod) continue;
+            FARPROC proc = GetProcAddress(hMod, t.func_name);
+            if (!proc) continue;
 
-        FARPROC proc = GetProcAddress(hMod, t.func_name);
-        if (!proc) continue;
+            std::wstring disk_path = std::wstring(sys_dir) + L"\\" + t.dll_name;
+            std::vector<uint8_t> disk_pe;
+            if (!ReadFileBytes(disk_path, disk_pe, 16 * 1024 * 1024)) continue;
 
-        std::wstring disk_path = std::wstring(sys_dir) + L"\\" + t.dll_name;
-        std::vector<uint8_t> disk_pe;
-        if (!ReadFileBytes(disk_path, disk_pe, 16 * 1024 * 1024)) continue;
+            uint32_t rva = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(proc) - reinterpret_cast<uintptr_t>(hMod));
+            uint32_t file_off = 0;
+            if (!RvaToFileOffset(disk_pe.data(), disk_pe.size(), rva, file_off) || file_off + 12 > disk_pe.size()) {
+                continue;
+            }
 
-        uint32_t rva = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(proc) - reinterpret_cast<uintptr_t>(hMod));
-        uint32_t file_off = 0;
-        if (!RvaToFileOffset(disk_pe.data(), disk_pe.size(), rva, file_off) || file_off + 12 > disk_pe.size()) {
-            continue;
+            checked++;
+            const uint8_t* mem_ptr = reinterpret_cast<const uint8_t*>(proc);
+            InlineHookCheckResult hr = AnalyzePrologueBytes(mem_ptr, disk_pe.data() + file_off, 12,
+                                                            reinterpret_cast<uintptr_t>(proc));
+            if (hr.modified && hr.is_detour_opcode) {
+                std::string target_mod;
+                bool trusted = IsTargetAddressTrustedModule(hr.detour_target, target_mod);
+                if (trusted) {
+                    trusted_edr_hooks++;
+                    EvidenceItem sup;
+                    sup.id = std::string("API_HOOK_TRUSTED_") + t.func_name;
+                    sup.layer = LayerId::KERNEL;
+                    sup.status = CheckStatus::SUPPRESSED;
+                    sup.title_en = std::string("API detour suppressed (Trusted signed module): ") + t.func_name;
+                    sup.title_tr = std::string("API kancası bastırıldı (Güvenilir imzalı modül): ") + t.func_name;
+                    sup.detail_en = "Detour target: " + target_mod;
+                    sup.detail_tr = "Kanca hedefi: " + target_mod;
+                    sup.suppression_reason_en = "Target module has valid Authenticode signature (likely AV/EDR).";
+                    sup.suppression_reason_tr = "Hedef modül geçerli dijital imzaya sahip (muhtemelen AV/EDR).";
+                    out.push_back(sup);
+                } else {
+                    suspicious_hooks++;
+                    EvidenceItem hk;
+                    hk.id = std::string("API_INLINE_HOOK_") + t.func_name;
+                    hk.layer = LayerId::KERNEL;
+                    hk.status = CheckStatus::ANOMALY;
+                    hk.severity = Severity::HIGH;
+                    hk.title_en = std::string("Untrusted user-mode inline API hook on ") + t.func_name;
+                    hk.title_tr = std::string("Güvensiz user-mode inline API kancası: ") + t.func_name;
+                    hk.detail_en = "Memory prologue patched vs clean disk DLL; target=" + target_mod;
+                    hk.detail_tr = "Bellekteki fonksiyon başlangıcı diskteki DLL ile uyuşmuyor; hedef=" + target_mod;
+                    hk.weight = 0.85;
+                    hk.confidence = 0.92;
+                    out.push_back(hk);
+                }
+            }
         }
 
-        checked++;
-        const uint8_t* mem_ptr = reinterpret_cast<const uint8_t*>(proc);
-        InlineHookCheckResult hr = AnalyzePrologueBytes(mem_ptr, disk_pe.data() + file_off, 12,
-                                                        reinterpret_cast<uintptr_t>(proc));
-        if (hr.modified && hr.is_detour_opcode) {
-            std::string target_mod;
-            bool trusted = IsTargetAddressTrustedModule(hr.detour_target, target_mod);
-            if (trusted) {
-                trusted_edr_hooks++;
-                EvidenceItem sup;
-                sup.id = std::string("API_HOOK_TRUSTED_") + t.func_name;
-                sup.layer = LayerId::KERNEL;
-                sup.status = CheckStatus::SUPPRESSED;
-                sup.title_en = std::string("API detour suppressed (Trusted signed module): ") + t.func_name;
-                sup.title_tr = std::string("API kancası bastırıldı (Güvenilir imzalı modül): ") + t.func_name;
-                sup.detail_en = "Detour target: " + target_mod;
-                sup.detail_tr = "Kanca hedefi: " + target_mod;
-                sup.suppression_reason_en = "Target module has valid Authenticode signature (likely AV/EDR).";
-                sup.suppression_reason_tr = "Hedef modül geçerli dijital imzaya sahip (muhtemelen AV/EDR).";
-                out.push_back(sup);
-            } else {
-                suspicious_hooks++;
-                EvidenceItem hk;
-                hk.id = std::string("API_INLINE_HOOK_") + t.func_name;
-                hk.layer = LayerId::KERNEL;
-                hk.status = CheckStatus::ANOMALY;
-                hk.severity = Severity::HIGH;
-                hk.title_en = std::string("Untrusted user-mode inline API hook on ") + t.func_name;
-                hk.title_tr = std::string("Güvensiz user-mode inline API kancası: ") + t.func_name;
-                hk.detail_en = "Memory prologue patched vs clean disk DLL; target=" + target_mod;
-                hk.detail_tr = "Bellekteki fonksiyon başlangıcı diskteki DLL ile uyuşmuyor; hedef=" + target_mod;
-                hk.weight = 0.85;
-                hk.confidence = 0.92;
-                out.push_back(hk);
-            }
+        if (suspicious_hooks == 0 && checked > 0) {
+            EvidenceItem pass;
+            pass.id = "KERNEL_USERMODE_API_INTEGRITY";
+            pass.layer = LayerId::KERNEL;
+            pass.status = CheckStatus::PASS;
+            pass.title_en = "Critical NTDLL / Win32 API prologues clean vs disk";
+            pass.title_tr = "Kritik NTDLL / Win32 API başlangıç baytları temiz";
+            pass.detail_en = "Verified " + std::to_string(checked) + " API entry points (" +
+                             std::to_string(trusted_edr_hooks) + " signed AV/EDR detours suppressed).";
+            pass.detail_tr = std::to_string(checked) + " API giriş noktası doğrulandı (" +
+                             std::to_string(trusted_edr_hooks) + " imzalı AV/EDR kancası bastırıldı).";
+            out.push_back(pass);
         }
     }
 
-    if (suspicious_hooks == 0 && checked > 0) {
-        EvidenceItem pass;
-        pass.id = "KERNEL_USERMODE_API_INTEGRITY";
-        pass.layer = LayerId::KERNEL;
-        pass.status = CheckStatus::PASS;
-        pass.title_en = "Critical NTDLL / Win32 API prologues clean vs disk";
-        pass.title_tr = "Kritik NTDLL / Win32 API başlangıç baytları temiz";
-        pass.detail_en = "Verified " + std::to_string(checked) + " API entry points (" +
-                         std::to_string(trusted_edr_hooks) + " signed AV/EDR detours suppressed).";
-        pass.detail_tr = std::to_string(checked) + " API giriş noktası doğrulandı (" +
-                         std::to_string(trusted_edr_hooks) + " imzalı AV/EDR kancası bastırıldı).";
-        out.push_back(pass);
+    // ETW / AMSI & WMI Provider Integrity (cimwin32.dll + wmiprvse.exe)
+    if (cfg.checks.etw_amsi_wmi_integrity) {
+        wchar_t sys_dir[MAX_PATH]{};
+        GetSystemDirectoryW(sys_dir, MAX_PATH);
+        std::wstring cim_path = std::wstring(sys_dir) + L"\\wbem\\cimwin32.dll";
+        SignatureInfo cim_sig = VerifyFileSignature(cim_path);
+
+        // Check EtwEventWrite / NtTraceEvent for RET patch (0xC3 / 0x33 0xC0 0xC3)
+        bool etw_patched = false;
+        HMODULE hNt = GetModuleHandleW(L"ntdll.dll");
+        if (hNt) {
+            for (const char* fn : {"EtwEventWrite", "NtTraceEvent"}) {
+                FARPROC p = GetProcAddress(hNt, fn);
+                if (!p) continue;
+                const uint8_t* b = reinterpret_cast<const uint8_t*>(p);
+                if (b[0] == 0xC3 || (b[0] == 0x33 && b[1] == 0xC0 && b[2] == 0xC3) ||
+                    (b[0] == 0x48 && b[1] == 0x33 && b[2] == 0xC0 && b[3] == 0xC3)) {
+                    etw_patched = true;
+                }
+            }
+        }
+
+        // Check wmiprvse.exe loaded modules if process is active
+        bool wmi_suspicious_mod = false;
+        std::string wmi_bad_mod;
+        HANDLE hSnap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (hSnap != INVALID_HANDLE_VALUE) {
+            PROCESSENTRY32W pe{};
+            pe.dwSize = sizeof(pe);
+            if (Process32FirstW(hSnap, &pe)) {
+                do {
+                    if (ToLower(WideToUtf8(pe.szExeFile)) == "wmiprvse.exe") {
+                        HANDLE hModSnap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pe.th32ProcessID);
+                        if (hModSnap != INVALID_HANDLE_VALUE) {
+                            MODULEENTRY32W me{};
+                            me.dwSize = sizeof(me);
+                            if (Module32FirstW(hModSnap, &me)) {
+                                do {
+                                    std::string mp = ToLower(WideToUtf8(me.szExePath));
+                                    if (mp.find("\\temp\\") != std::string::npos ||
+                                        mp.find("\\appdata\\") != std::string::npos) {
+                                        wmi_suspicious_mod = true;
+                                        wmi_bad_mod = WideToUtf8(me.szExePath);
+                                    }
+                                } while (Module32NextW(hModSnap, &me));
+                            }
+                            CloseHandle(hModSnap);
+                        }
+                    }
+                } while (Process32NextW(hSnap, &pe));
+            }
+            CloseHandle(hSnap);
+        }
+
+        EvidenceItem ev;
+        ev.id = "KERNEL_ETW_WMI_INTEGRITY";
+        ev.layer = LayerId::KERNEL;
+        if (etw_patched || wmi_suspicious_mod || (cim_sig.file_exists && !cim_sig.trust_valid)) {
+            ev.status = CheckStatus::ANOMALY;
+            ev.severity = Severity::HIGH;
+            ev.title_en = "ETW / WMI Provider integrity violation detected";
+            ev.title_tr = "ETW / WMI Sağlayıcı bütünlük ihlali tespit edildi";
+            ev.detail_en = std::string("etw_patched=") + (etw_patched ? "YES" : "NO") +
+                           ", cimwin32=" + cim_sig.status_detail +
+                           (wmi_suspicious_mod ? (", wmiprvse_injected=" + wmi_bad_mod) : "");
+            ev.detail_tr = std::string("etw_yamali=") + (etw_patched ? "EVET" : "HAYIR") +
+                           ", cimwin32=" + cim_sig.status_detail +
+                           (wmi_suspicious_mod ? (", wmiprvse_enjekte=" + wmi_bad_mod) : "");
+            ev.weight = 0.80;
+            ev.confidence = 0.88;
+        } else {
+            ev.status = CheckStatus::PASS;
+            ev.title_en = "ETW telemetry & WMI Provider (cimwin32.dll) verified";
+            ev.title_tr = "ETW telemetrisi ve WMI Sağlayıcısı (cimwin32.dll) doğrulandı";
+            ev.detail_en = "cimwin32.dll=" + cim_sig.status_detail + ", EtwEventWrite=clean";
+            ev.detail_tr = "cimwin32.dll=" + cim_sig.status_detail + ", EtwEventWrite=temiz";
+        }
+        out.push_back(ev);
     }
 }
 

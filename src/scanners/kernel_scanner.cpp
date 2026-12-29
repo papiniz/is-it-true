@@ -1,4 +1,5 @@
 #include "scanners/scanners.hpp"
+#include "core/rules_loader.hpp"
 #include "core/utils.hpp"
 #include "ioctl_contract.h"
 
@@ -88,29 +89,10 @@ bool IsHighRiskStagingPath(const std::string& path) {
             low.find("\\appdata\\") != std::string::npos);
 }
 
-bool IsKnownByovdName(const std::string& base_lower, std::string& family) {
-    struct ByovdEntry { const char* name; const char* desc; };
-    static const ByovdEntry kTable[] = {
-        {"iqvw64e.sys", "Intel Network Diagnostic (commonly abused by kdmapper)"},
-        {"gdrv.sys", "Gigabyte GDRV physical memory driver"},
-        {"rtcore64.sys", "Micro-Star RTCore64 (also used by MSI Afterburner)"},
-        {"rtcore32.sys", "Micro-Star RTCore32"},
-        {"ene.sys", "ENE Technology IO driver"},
-        {"eneio64.sys", "ENE Technology IO64 driver"},
-        {"winring0x64.sys", "WinRing0 hardware access driver"},
-        {"winring0.sys", "WinRing0 32-bit driver"},
-        {"dbutil_2_3.sys", "Dell BIOS utility driver (CVE-2021-21551)"},
-        {"zam64.sys", "Zemana AntiMalware driver"},
-        {"asio2.sys", "ASUS AsIO2 driver"},
-        {"asio3.sys", "ASUS AsIO3 driver"},
-        {"msio64.sys", "MICSYS MsIo64 driver"},
-        {"glckio2.sys", "ASRock/ENE GLCKIO2 driver"},
-        {"speedfan.sys", "SpeedFan IO driver"},
-        {"viragt64.sys", "Vir.IT eXplorer driver"}
-    };
-    for (const auto& k : kTable) {
-        if (base_lower == k.name) {
-            family = k.desc;
+bool IsKnownByovdName(const std::string& base_lower, const SignatureRules& rules, std::string& family) {
+    for (const auto& k : rules.byovd_drivers) {
+        if (base_lower == k.name_lower) {
+            family = k.description;
             return true;
         }
     }
@@ -211,6 +193,7 @@ void RunKernelScanner(const ScanConfig& cfg, const EnvironmentBaseline& base, st
     }
 
     auto modules = EnumerateLoadedKernelModules();
+    SignatureRules sig_rules = RulesLoader::Load(cfg.rules_path);
 
     // 2. Loaded modules Authenticode + unbacked/staging path + random-named drivers
     if (cfg.checks.kernel_loaded_modules_sig || cfg.checks.kernel_random_driver_names || cfg.checks.kernel_byovd_artifacts) {
@@ -227,7 +210,7 @@ void RunKernelScanner(const ScanConfig& cfg, const EnvironmentBaseline& base, st
             // BYOVD check
             if (cfg.checks.kernel_byovd_artifacts) {
                 std::string family;
-                if (IsKnownByovdName(low_name, family)) {
+                if (IsKnownByovdName(low_name, sig_rules, family)) {
                     byovd_count++;
                     EvidenceItem by;
                     by.id = "KERNEL_BYOVD_LOADED_" + low_name;

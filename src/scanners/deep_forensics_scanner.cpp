@@ -1,9 +1,11 @@
 #include "scanners/scanners.hpp"
 #include "scanners/deep_forensics_scanner.hpp"
 #include "core/fingerprint_engine.hpp"
+#include "core/rules_loader.hpp"
 #include "core/utils.hpp"
 
 #include <windows.h>
+#include <winioctl.h>
 #include <winevt.h>
 #include <cstring>
 #include <filesystem>
@@ -53,18 +55,19 @@ struct MdmpModule {
 constexpr uint32_t kMdmpModuleListStream = 4;
 constexpr uint32_t kMdmpExceptionStream  = 6;
 
-bool IsKnownSuspiciousArtifactName(const std::string& lower_name, std::string& tag) {
-    static const char* kPatterns[] = {
-        "kdmapper", "drvmap", "hwidspoofer", "hwid_spoofer", "amidwin", "amidewin",
-        "dmiedit", "afuwin", "iqvw64e", "rtcore64", "gdrv.sys", "efispoof", "spoofer"
-    };
-    for (const char* p : kPatterns) {
-        if (lower_name.find(p) != std::string::npos) {
+bool IsKnownSuspiciousArtifactName(const std::string& lower_name, const SignatureRules& rules, std::string& tag) {
+    for (const auto& p : rules.spoofer_keywords) {
+        if (!p.empty() && lower_name.find(p) != std::string::npos) {
             tag = p;
             return true;
         }
     }
     return false;
+}
+
+bool IsKnownSuspiciousArtifactName(const std::string& lower_name, std::string& tag) {
+    static const SignatureRules kDefault = RulesLoader::ParseJsonString("{}");
+    return IsKnownSuspiciousArtifactName(lower_name, kDefault, tag);
 }
 
 std::string ExtractEvtXmlField(const std::wstring& xml, const std::wstring& tag_or_attr) {
@@ -156,7 +159,12 @@ MinidumpParsed ParseMinidumpBuffer(const uint8_t* data, size_t len) {
     return res;
 }
 
-void RunDeepForensicsScanner(const ScanConfig& cfg, const EnvironmentBaseline&, std::vector<EvidenceItem>& out) {
+void RunDeepForensicsScanner(const ScanConfig& cfg, const EnvironmentBaseline& base, std::vector<EvidenceItem>& out) {
+    const SignatureRules sig_rules = RulesLoader::Load(cfg.rules_path);
+    auto MatchKeyword = [&](const std::string& low, std::string& tag) {
+        return IsKnownSuspiciousArtifactName(low, sig_rules, tag);
+    };
+    (void)MatchKeyword;
     // 1. BSOD Minidump Forensics (C:\Windows\Minidump\*.dmp + MEMORY.DMP check)
     if (cfg.checks.deep_bsod_minidumps) {
         wchar_t win_dir[MAX_PATH]{};
@@ -410,6 +418,117 @@ void RunDeepForensicsScanner(const ScanConfig& cfg, const EnvironmentBaseline&, 
             out.push_back(sid_ev);
         }
     }
+
+    // 5. NTFS USN Journal ($UsnJrnl) Deleted/Created Driver & Spoofer Forensics
+    if (cfg.checks.deep_usn_journal) {
+        HANDLE hVol = CreateFileW(L"\\\\.\\C:", GENERIC_READ,
+                                  FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                  nullptr, OPEN_EXISTING, 0, nullptr);
+        if (hVol == INVALID_HANDLE_VALUE) {
+            EvidenceItem sk;
+            sk.id = "DEEP_USN_JOURNAL";
+            sk.layer = LayerId::DEEP_FORENSICS;
+            sk.status = base.is_elevated_admin ? CheckStatus::INFO : CheckStatus::SKIPPED;
+            sk.title_en = "NTFS USN Journal scan requires Administrator";
+            sk.title_tr = "NTFS USN Journal taraması Yönetici yetkisi gerektirir";
+            sk.detail_en = "Could not open \\\\.\\C: for FSCTL_READ_USN_JOURNAL.";
+            sk.detail_tr = "FSCTL_READ_USN_JOURNAL için \\\\.\\C: açılamadı.";
+            out.push_back(sk);
+        } else {
+            USN_JOURNAL_DATA_V0 ujd{};
+            DWORD bytes = 0;
+            if (DeviceIoControl(hVol, FSCTL_QUERY_USN_JOURNAL, nullptr, 0, &ujd, sizeof(ujd), &bytes, nullptr)) {
+                READ_USN_JOURNAL_DATA_V0 ruj{};
+                ruj.StartUsn = (ujd.NextUsn > 8LL * 1024 * 1024) ? (ujd.NextUsn - 8LL * 1024 * 1024) : ujd.FirstUsn;
+                ruj.ReasonMask = USN_REASON_FILE_DELETE | USN_REASON_FILE_CREATE | USN_REASON_RENAME_NEW_NAME;
+                ruj.UsnJournalID = ujd.UsnJournalID;
+
+                std::vector<uint8_t> buf(64 * 1024);
+                int usn_hits = 0;
+                int chunks = 0;
+                int names_parsed = 0;
+                while (chunks < 48 && DeviceIoControl(hVol, FSCTL_READ_USN_JOURNAL, &ruj, sizeof(ruj),
+                                                      buf.data(), static_cast<DWORD>(buf.size()), &bytes, nullptr) &&
+                       bytes > sizeof(USN)) {
+                    USN next_usn = 0;
+                    std::memcpy(&next_usn, buf.data(), sizeof(USN));
+                    auto names = ParseUsnJournalRecords(buf.data() + sizeof(USN), bytes - sizeof(USN));
+                    names_parsed += static_cast<int>(names.size());
+                    for (const auto& fn : names) {
+                        std::string low = ToLower(fn);
+                        std::string tag;
+                        bool is_sys = (low.size() > 4 && low.substr(low.size() - 4) == ".sys");
+                        DriverNameAnalysis dna = is_sys ? AnalyzeDriverNameSuspicion(fn) : DriverNameAnalysis{};
+                        if (IsKnownSuspiciousArtifactName(low, sig_rules, tag) || (is_sys && dna.is_suspicious)) {
+                            usn_hits++;
+                            if (usn_hits <= 8) {
+                                EvidenceItem hit;
+                                hit.id = "DEEP_USN_HIT_" + fn;
+                                hit.layer = LayerId::DEEP_FORENSICS;
+                                hit.status = CheckStatus::ANOMALY;
+                                hit.severity = Severity::HIGH;
+                                hit.title_en = "USN Journal recent spoofer / random driver file activity: " + fn;
+                                hit.title_tr = "USN Journal'da yakın tarihli spoofer / rastgele sürücü izi: " + fn;
+                                hit.detail_en = "Filename recorded in C:\\ $UsnJrnl create/delete log: " + fn;
+                                hit.detail_tr = "C:\\ $UsnJrnl oluşturma/silme günlüğünde kayıtlı dosya: " + fn;
+                                hit.weight = 0.74;
+                                hit.confidence = 0.84;
+                                out.push_back(hit);
+                            }
+                        }
+                    }
+                    if (next_usn <= ruj.StartUsn) break;
+                    ruj.StartUsn = next_usn;
+                    chunks++;
+                }
+                if (usn_hits == 0) {
+                    EvidenceItem pass;
+                    pass.id = "DEEP_USN_JOURNAL";
+                    pass.layer = LayerId::DEEP_FORENSICS;
+                    pass.status = CheckStatus::PASS;
+                    pass.title_en = "NTFS USN Journal recent file history clean";
+                    pass.title_tr = "NTFS USN Journal yakın tarihli dosya geçmişi temiz";
+                    pass.detail_en = "Inspected " + std::to_string(names_parsed) + " recent $UsnJrnl records.";
+                    pass.detail_tr = std::to_string(names_parsed) + " adet yakın tarihli $UsnJrnl kaydı incelendi.";
+                    out.push_back(pass);
+                }
+            }
+            CloseHandle(hVol);
+        }
+    }
+}
+
+std::vector<std::string> ParseUsnJournalRecords(const uint8_t* data, size_t len) {
+    std::vector<std::string> names;
+    if (!data || len < 64) return names;
+    size_t pos = 0;
+    while (pos + 60 <= len) {
+        uint32_t rec_len = 0;
+        std::memcpy(&rec_len, data + pos, 4);
+        if (rec_len < 60 || pos + rec_len > len) break;
+        uint16_t major_ver = 0;
+        std::memcpy(&major_ver, data + pos + 4, 2);
+        if (major_ver == 2 || major_ver == 3) {
+            uint16_t fn_len = 0, fn_off = 0;
+            if (major_ver == 2) {
+                std::memcpy(&fn_len, data + pos + 56, 2);
+                std::memcpy(&fn_off, data + pos + 58, 2);
+            } else {
+                if (pos + 76 <= len) {
+                    std::memcpy(&fn_len, data + pos + 72, 2);
+                    std::memcpy(&fn_off, data + pos + 74, 2);
+                }
+            }
+            if (fn_len >= 2 && fn_off >= 56 &&
+                static_cast<uint32_t>(fn_off) + static_cast<uint32_t>(fn_len) <= rec_len) {
+                std::wstring w(fn_len / sizeof(wchar_t), L'\0');
+                std::memcpy(w.data(), data + pos + fn_off, fn_len);
+                names.push_back(WideToUtf8(w));
+            }
+        }
+        pos += rec_len;
+    }
+    return names;
 }
 
 std::vector<std::string> ParseAppCompatCachePaths(const uint8_t* data, size_t len) {

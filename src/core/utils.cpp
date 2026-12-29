@@ -336,13 +336,19 @@ SignatureInfo VerifyFileSignature(const std::wstring& path) {
         info.trust_valid = true;
         info.status_detail = "Valid signature";
     } else if (status == TRUST_E_NOSIGNATURE) {
-        // Fallback: check Windows System Catalogs (e.g. win32kbase.sys, inbox catalog-signed binaries)
+        // Fallback: check Windows System Catalogs under DRIVER_ACTION_VERIFY (SHA256 then SHA1)
+        static const GUID kDriverActionVerify = {0xF750E6C3, 0x38EE, 0x11D1, {0x85, 0xE5, 0x00, 0xC0, 0x4F, 0xC2, 0x95, 0xEE}};
         bool cat_verified = false;
-        HCATADMIN hCatAdmin = nullptr;
-        if (CryptCATAdminAcquireContext2(&hCatAdmin, &policy, BCRYPT_SHA256_ALGORITHM, nullptr, 0)) {
-            HANDLE hFile = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                                       nullptr, OPEN_EXISTING, 0, nullptr);
-            if (hFile != INVALID_HANDLE_VALUE) {
+        HANDLE hFile = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                   nullptr, OPEN_EXISTING, 0, nullptr);
+        if (hFile != INVALID_HANDLE_VALUE) {
+            for (const wchar_t* hash_alg : {BCRYPT_SHA256_ALGORITHM, BCRYPT_SHA1_ALGORITHM}) {
+                if (cat_verified) break;
+                HCATADMIN hCatAdmin = nullptr;
+                if (!CryptCATAdminAcquireContext2(&hCatAdmin, &kDriverActionVerify, hash_alg, nullptr, 0)) {
+                    continue;
+                }
+                SetFilePointer(hFile, 0, nullptr, FILE_BEGIN);
                 DWORD hash_len = 64;
                 BYTE hash_buf[64]{};
                 if (CryptCATAdminCalcHashFromFileHandle2(hCatAdmin, hFile, &hash_len, hash_buf, 0)) {
@@ -381,9 +387,9 @@ SignatureInfo VerifyFileSignature(const std::wstring& path) {
                         CryptCATAdminReleaseCatalogContext(hCatAdmin, hCatInfo, 0);
                     }
                 }
-                CloseHandle(hFile);
+                CryptCATAdminReleaseContext(hCatAdmin, 0);
             }
-            CryptCATAdminReleaseContext(hCatAdmin, 0);
+            CloseHandle(hFile);
         }
         if (!cat_verified) {
             info.is_signed = false;

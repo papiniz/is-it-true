@@ -69,6 +69,9 @@ add_library(is_it_true_core STATIC
     src/core/environment_classifier.cpp
     src/core/anomaly_engine.cpp
     src/core/fingerprint_engine.cpp
+    src/core/rules_loader.cpp
+    src/core/redactor.cpp
+    src/core/driver_manager.cpp
     src/scanners/efi_scanner.cpp
     src/scanners/bios_acpi_scanner.cpp
     src/scanners/kernel_scanner.cpp
@@ -109,6 +112,7 @@ target_link_libraries(is_it_true_core PUBLIC
     advapi32
     bcrypt
     secur32
+    comdlg32
     version
     shell32
 )
@@ -143,6 +147,7 @@ add_executable(is_it_true_tests
     tests/test_anomaly_engine.cpp
     tests/test_parsers.cpp
     tests/test_advanced_and_fingerprint.cpp
+    tests/test_v1_complete.cpp
 )
 target_link_libraries(is_it_true_tests PRIVATE
     is_it_true_core

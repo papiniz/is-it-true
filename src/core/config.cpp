@@ -56,10 +56,13 @@ void ScanConfig::ApplyPreset(ScanPreset p) {
     checks.deep_execution_artifacts = false;
     checks.deep_esp_pe_entropy = false;
     checks.deep_shimcache_sid = false;
+    checks.deep_usn_journal = false;
     checks.api_inline_hooks = false;
+    checks.etw_amsi_wmi_integrity = false;
     checks.cpu_hypervisor_timing = false;
     checks.storage_gpt_ntfs_smart = false;
     checks.network_ipv6_duid_leak = false;
+    checks.network_arp_dhcp_leaks = false;
     checks.kernel_bigpool_ci_logs = false;
     checks.fingerprint_enabled = true;
 
@@ -93,12 +96,14 @@ void ScanConfig::ApplyPreset(ScanPreset p) {
     checks.network_oui_laa_check = true;
     checks.network_ndis_filters = true;
     checks.network_ipv6_duid_leak = true;
+    checks.network_arp_dhcp_leaks = true;
     checks.tpm_capabilities_pcr = true;
     checks.tpm_ek_certificate = true;
     checks.peripheral_gpu_dxgi_pci = true;
     checks.peripheral_monitor_edid = true;
     checks.peripheral_usb_history = true;
     checks.telemetry_basic_event_logs = true;
+    checks.etw_amsi_wmi_integrity = true;
     checks.cpu_hypervisor_timing = true;
     checks.kernel_bigpool_ci_logs = true;
 
@@ -106,12 +111,13 @@ void ScanConfig::ApplyPreset(ScanPreset p) {
         return;
     }
 
-    // Deep: Everything in Full + BSOD minidumps, full logs, execution artifacts, deep ESP PE entropy, Shimcache/SID
+    // Deep: Everything in Full + BSOD minidumps, full logs, execution artifacts, deep ESP PE entropy, Shimcache/SID, USN Journal
     checks.deep_bsod_minidumps = true;
     checks.deep_full_event_logs = true;
     checks.deep_execution_artifacts = true;
     checks.deep_esp_pe_entropy = true;
     checks.deep_shimcache_sid = true;
+    checks.deep_usn_journal = true;
 }
 
 void ScanConfig::SyncPresetFromChecks() {
@@ -167,10 +173,13 @@ bool ScanConfig::SetCheckByName(const std::string& name, bool enabled) {
     else if (k == "deep_artifacts") checks.deep_execution_artifacts = enabled;
     else if (k == "deep_esp_entropy") checks.deep_esp_pe_entropy = enabled;
     else if (k == "deep_shimcache") checks.deep_shimcache_sid = enabled;
+    else if (k == "deep_usn") checks.deep_usn_journal = enabled;
     else if (k == "api_hooks") checks.api_inline_hooks = enabled;
+    else if (k == "etw_amsi_wmi") checks.etw_amsi_wmi_integrity = enabled;
     else if (k == "cpu_timing") checks.cpu_hypervisor_timing = enabled;
     else if (k == "storage_gpt_smart") checks.storage_gpt_ntfs_smart = enabled;
     else if (k == "net_duid_leak") checks.network_ipv6_duid_leak = enabled;
+    else if (k == "net_arp_dhcp") checks.network_arp_dhcp_leaks = enabled;
     else if (k == "kernel_bigpool_ci") checks.kernel_bigpool_ci_logs = enabled;
     else if (k == "fingerprint") checks.fingerprint_enabled = enabled;
     else return false;
@@ -189,8 +198,8 @@ std::vector<std::string> ScanConfig::ListCheckNames() {
         "tpm_caps", "tpm_ek",
         "gpu_pci", "monitor_edid", "usb_history",
         "telemetry_guids", "telemetry_logs",
-        "deep_bsod", "deep_logs", "deep_artifacts", "deep_esp_entropy", "deep_shimcache",
-        "api_hooks", "cpu_timing", "storage_gpt_smart", "net_duid_leak", "kernel_bigpool_ci", "fingerprint"
+        "deep_bsod", "deep_logs", "deep_artifacts", "deep_esp_entropy", "deep_shimcache", "deep_usn",
+        "api_hooks", "etw_amsi_wmi", "cpu_timing", "storage_gpt_smart", "net_duid_leak", "net_arp_dhcp", "kernel_bigpool_ci", "fingerprint"
     };
 }
 
@@ -233,6 +242,16 @@ bool ParseCliArguments(int argc, char** argv, ScanConfig& config, std::string& e
         } else if (low == "--fingerprint-only") {
             config.cli_mode = true;
             config.fingerprint_only = true;
+        } else if (low == "--redact") {
+            config.cli_mode = true;
+            config.redact_pii = true;
+        } else if (low == "--redact-hashes") {
+            config.cli_mode = true;
+            config.redact_pii = true;
+            config.redact_hashes = true;
+        } else if (low == "--rules" && i + 1 < argc) {
+            config.cli_mode = true;
+            config.rules_path = argv[++i];
         } else if (low == "--save-baseline" && i + 1 < argc) {
             config.cli_mode = true;
             config.save_baseline_path = argv[++i];

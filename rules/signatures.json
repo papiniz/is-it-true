@@ -1,0 +1,37 @@
+{
+  "schema": "is-it-true-rules-v1",
+  "byovd_drivers": [
+    {"name": "iqvw64e.sys", "description": "Intel Network Diagnostic (commonly abused by kdmapper)"},
+    {"name": "gdrv.sys", "description": "Gigabyte GDRV physical memory driver"},
+    {"name": "rtcore64.sys", "description": "Micro-Star RTCore64 (also used by MSI Afterburner)"},
+    {"name": "rtcore32.sys", "description": "Micro-Star RTCore32"},
+    {"name": "ene.sys", "description": "ENE Technology IO driver"},
+    {"name": "eneio64.sys", "description": "ENE Technology IO64 driver"},
+    {"name": "winring0x64.sys", "description": "WinRing0 hardware access driver"},
+    {"name": "winring0.sys", "description": "WinRing0 32-bit driver"},
+    {"name": "dbutil_2_3.sys", "description": "Dell BIOS utility driver (CVE-2021-21551)"},
+    {"name": "zam64.sys", "description": "Zemana AntiMalware driver"},
+    {"name": "asio2.sys", "description": "ASUS AsIO2 driver"},
+    {"name": "asio3.sys", "description": "ASUS AsIO3 driver"},
+    {"name": "msio64.sys", "description": "MICSYS MsIo64 driver"},
+    {"name": "glckio2.sys", "description": "ASRock/ENE GLCKIO2 driver"},
+    {"name": "speedfan.sys", "description": "SpeedFan IO driver"},
+    {"name": "viragt64.sys", "description": "Vir.IT eXplorer driver"},
+    {"name": "procexp152.sys", "description": "Process Explorer legacy driver"}
+  ],
+  "spoofer_artifact_keywords": [
+    "kdmapper",
+    "drvmap",
+    "hwidspoofer",
+    "hwid_spoofer",
+    "amidwin",
+    "amidewin",
+    "dmiedit",
+    "afuwin",
+    "iqvw64e",
+    "rtcore64",
+    "gdrv.sys",
+    "efispoof",
+    "spoofer"
+  ]
+}

@@ -99,7 +99,7 @@ struct LayerSummary {
 };
 
 struct ScanReport {
-    std::string app_version = "2.0.0";
+    std::string app_version = "1.0.0";
     std::string timestamp_utc;
     std::string hostname;
     ScanPreset preset = ScanPreset::Full;

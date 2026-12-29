@@ -1,12 +1,15 @@
 #include "gui/imgui_app.hpp"
 #include "core/anomaly_engine.hpp"
+#include "core/driver_manager.hpp"
 #include "core/fingerprint_engine.hpp"
+#include "core/redactor.hpp"
 #include "core/utils.hpp"
 #include "report/reporters.hpp"
 #include "scanners/scanners.hpp"
 #include "resource.h"
 
 #include <windows.h>
+#include <commdlg.h>
 #include <d3d11.h>
 #include <dwmapi.h>
 #include <shellapi.h>
@@ -218,6 +221,21 @@ ImVec4 StatusColorVec(CheckStatus st) {
     return ImVec4(0.9f, 0.9f, 0.9f, 1.0f);
 }
 
+std::string NativeFileDialog(HWND owner, bool save_mode, const wchar_t* filter, const wchar_t* def_ext, const wchar_t* def_name) {
+    wchar_t file_buf[MAX_PATH]{};
+    if (def_name) wcsncpy_s(file_buf, def_name, MAX_PATH - 1);
+    OPENFILENAMEW ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = owner;
+    ofn.lpstrFilter = filter;
+    ofn.lpstrFile = file_buf;
+    ofn.nMaxFile = MAX_PATH;
+    ofn.lpstrDefExt = def_ext;
+    ofn.Flags = OFN_EXPLORER | OFN_NOCHANGEDIR | (save_mode ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
+    BOOL ok = save_mode ? GetSaveFileNameW(&ofn) : GetOpenFileNameW(&ofn);
+    return ok ? WideToUtf8(file_buf) : std::string{};
+}
+
 } // namespace
 
 int RunImGuiApp(ScanConfig initial_config) {
@@ -411,6 +429,7 @@ int RunImGuiApp(ScanConfig initial_config) {
             ToggleCheck("BYOVD / Mapper Drivers", "BYOVD / Mapper Sürücüleri", cfg.checks.kernel_byovd_artifacts);
             ToggleCheck("Code Integrity (DSE/TestSign)", "Kod Bütünlüğü (DSE/TestSign)", cfg.checks.kernel_code_integrity);
             ToggleCheck("NTDLL/Win32 API Inline Hooks", "NTDLL/Win32 API Inline Kancaları", cfg.checks.api_inline_hooks);
+            ToggleCheck("ETW / AMSI / WMI Provider", "ETW / AMSI / WMI Sağlayıcı Bütünlüğü", cfg.checks.etw_amsi_wmi_integrity);
             ToggleCheck("CPUID / RDTSC Hypervisor Timing", "CPUID / RDTSC Hipervizör Zamanlaması", cfg.checks.cpu_hypervisor_timing);
             ToggleCheck("BigPool & CI Operational Logs", "BigPool & CI Engelleme Günlükleri", cfg.checks.kernel_bigpool_ci_logs);
             ToggleCheck("Optional Driver IRP Hooks", "Opsiyonel Sürücü IRP Kancaları", cfg.checks.kernel_optional_driver_ioctl);
@@ -425,6 +444,7 @@ int RunImGuiApp(ScanConfig initial_config) {
             ToggleCheck("OUI / LAA MAC Check", "OUI / LAA MAC Kontrolü", cfg.checks.network_oui_laa_check);
             ToggleCheck("Registry MAC Overrides", "Kayıt Defteri MAC Ezmesi", cfg.checks.network_ndis_filters);
             ToggleCheck("IPv6 Dhcpv6DUID MAC Leak", "IPv6 Dhcpv6DUID MAC Sızıntısı", cfg.checks.network_ipv6_duid_leak);
+            ToggleCheck("ARP Cache & DHCP Leases", "ARP Önbelleği & DHCP Kayıtları", cfg.checks.network_arp_dhcp_leaks);
             ToggleCheck("TPM 2.0 Capabilities & PCR0", "TPM 2.0 Özellikleri & PCR0", cfg.checks.tpm_capabilities_pcr);
             ToggleCheck("TPM EK Certificate", "TPM EK Sertifikası", cfg.checks.tpm_ek_certificate);
         }
@@ -441,7 +461,28 @@ int RunImGuiApp(ScanConfig initial_config) {
             ToggleCheck("Full Event Logs (7045/104/1102)", "Tam Olay Günlükleri (7045/104/1102)", cfg.checks.deep_full_event_logs);
             ToggleCheck("Prefetch Execution Traces", "Prefetch Çalıştırma İzleri", cfg.checks.deep_execution_artifacts);
             ToggleCheck("Shimcache (AppCompat) & SID", "Shimcache (AppCompat) & SID", cfg.checks.deep_shimcache_sid);
+            ToggleCheck("NTFS USN Journal Deleted Drivers", "NTFS USN Journal Silinen Sürücüler", cfg.checks.deep_usn_journal);
             ToggleCheck("Deep ESP PE Entropy & Strings", "Derin ESP PE Entropi & Dizeler", cfg.checks.deep_esp_pe_entropy);
+        }
+        if (ImGui::CollapsingHeader(Tr(lang, "Privacy & Diagnostic Driver", "Gizlilik & Tanılama Sürücüsü"))) {
+            ImGui::Checkbox(Tr(lang, "Privacy Mode (Redact PII)", "Gizlilik Modu (Seri/MAC/GUID Gizle)"), &cfg.redact_pii);
+            if (cfg.redact_pii) {
+                ImGui::Checkbox(Tr(lang, "Also Mask Fingerprint Hashes", "Parmak İzi Hash'lerini de Gizle"), &cfg.redact_hashes);
+            }
+            ImGui::Separator();
+            bool drv_up = DriverManager::IsLoaded();
+            ImGui::Text("%s: %s", Tr(lang, "Kernel Driver", "Kernel Sürücü"), drv_up ? "LOADED" : "OFF");
+            if (!drv_up) {
+                if (ImGui::SmallButton(Tr(lang, "Load IsItTrueDrv.sys", "IsItTrueDrv.sys Yükle"))) {
+                    auto dr = DriverManager::LoadDiagnosticDriver();
+                    export_banner = TrStr(lang, dr.message_en, dr.message_tr);
+                }
+            } else {
+                if (ImGui::SmallButton(Tr(lang, "Unload Driver", "Sürücüyü Kaldır"))) {
+                    auto dr = DriverManager::UnloadDiagnosticDriver();
+                    export_banner = TrStr(lang, dr.message_en, dr.message_tr);
+                }
+            }
         }
         ImGui::EndDisabled();
         ImGui::EndChild();
@@ -500,16 +541,26 @@ int RunImGuiApp(ScanConfig initial_config) {
             ImGui::Text("SecureBoot: %s | KernelDrv: %s",
                         rep_copy.baseline.secure_boot_enabled ? "ON" : "OFF",
                         rep_copy.baseline.kernel_driver_loaded ? "YES" : "NO");
-            if (ImGui::Button(Tr(lang, "Export JSON", "JSON Kaydet"))) {
-                if (WriteJsonReport(rep_copy, "report.json")) {
-                    export_banner = Tr(lang, "Saved report.json", "report.json kaydedildi");
+            if (ImGui::Button(Tr(lang, "Export JSON...", "JSON Kaydet..."))) {
+                std::string p = NativeFileDialog(hwnd, true, L"JSON Files (*.json)\0*.json\0All Files\0*.*\0", L"json", L"report.json");
+                if (!p.empty()) {
+                    ScanReport to_save = rep_copy;
+                    if (cfg.redact_pii) Redactor::RedactReport(to_save, cfg.redact_hashes);
+                    if (WriteJsonReport(to_save, p)) {
+                        export_banner = Tr(lang, "Saved JSON report", "JSON raporu kaydedildi");
+                    }
                 }
             }
             ImGui::SameLine();
-            if (ImGui::Button(Tr(lang, "Export & Open HTML", "HTML Kaydet ve Aç"))) {
-                if (WriteHtmlReport(rep_copy, lang, "report.html")) {
-                    export_banner = Tr(lang, "Saved report.html", "report.html kaydedildi");
-                    ShellExecuteW(nullptr, L"open", L"report.html", nullptr, nullptr, SW_SHOWNORMAL);
+            if (ImGui::Button(Tr(lang, "Export HTML...", "HTML Kaydet..."))) {
+                std::string p = NativeFileDialog(hwnd, true, L"HTML Files (*.html)\0*.html\0All Files\0*.*\0", L"html", L"report.html");
+                if (!p.empty()) {
+                    ScanReport to_save = rep_copy;
+                    if (cfg.redact_pii) Redactor::RedactReport(to_save, cfg.redact_hashes);
+                    if (WriteHtmlReport(to_save, lang, p)) {
+                        export_banner = Tr(lang, "Saved HTML report", "HTML raporu kaydedildi");
+                        ShellExecuteW(nullptr, L"open", Utf8ToWide(p).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                    }
                 }
             }
             if (!export_banner.empty()) {
@@ -603,19 +654,23 @@ int RunImGuiApp(ScanConfig initial_config) {
                         ImGui::TextDisabled("%s", Tr(lang, "Fingerprints disabled in current config.", "Mevcut ayarlarda parmak izi kapalı."));
                     } else {
                         const auto& fp = rep_copy.fingerprints;
-                        if (ImGui::Button(Tr(lang, "Save Baseline (baseline.json)", "Referans Kaydet (baseline.json)"))) {
-                            if (FingerprintEngine::SaveBaselineJson(fp, "baseline.json")) {
-                                export_banner = Tr(lang, "Saved baseline.json", "baseline.json kaydedildi");
+                        if (ImGui::Button(Tr(lang, "Save Baseline...", "Referans Kaydet..."))) {
+                            std::string p = NativeFileDialog(hwnd, true, L"JSON Files (*.json)\0*.json\0", L"json", L"baseline.json");
+                            if (!p.empty() && FingerprintEngine::SaveBaselineJson(fp, p)) {
+                                export_banner = Tr(lang, "Baseline saved", "Referans kaydedildi");
                             }
                         }
                         ImGui::SameLine();
-                        if (ImGui::Button(Tr(lang, "Compare vs baseline.json", "baseline.json ile Karşılaştır"))) {
-                            std::lock_guard<std::mutex> lk(state_mtx);
-                            std::string berr;
-                            if (FingerprintEngine::CompareWithBaselineJson(current_report.fingerprints, "baseline.json", berr)) {
-                                export_banner = Tr(lang, "Baseline compared", "Referans karşılaştırıldı");
-                            } else {
-                                export_banner = berr;
+                        if (ImGui::Button(Tr(lang, "Compare Baseline...", "Referans Karşılaştır..."))) {
+                            std::string p = NativeFileDialog(hwnd, false, L"JSON Files (*.json)\0*.json\0", L"json", L"baseline.json");
+                            if (!p.empty()) {
+                                std::lock_guard<std::mutex> lk(state_mtx);
+                                std::string berr;
+                                if (FingerprintEngine::CompareWithBaselineJson(current_report.fingerprints, p, berr)) {
+                                    export_banner = Tr(lang, "Baseline compared", "Referans karşılaştırıldı");
+                                } else {
+                                    export_banner = berr;
+                                }
                             }
                         }
 

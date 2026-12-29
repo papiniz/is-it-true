@@ -41,8 +41,8 @@ Every check in **Is It True?** can be toggled individually in both the **Dear Im
 | Preset | Scope | Typical Speed |
 | :--- | :--- | :--- |
 | **Medium** | Core identity cross-checks: Raw SMBIOS vs WMI/Reg, serial entropy, Code Integrity (DSE/TestSign), random-named drivers, NTDLL/Win32 API inline hooks, Disk IOCTL vs WMI, Volume Serial, NIC Permanent vs Active MAC, GUID timestamp correlation, Multi-Hash Fingerprints. | Fast (~1–2s) |
-| **Full** | Everything in Medium **plus** UEFI NVRAM (`BootOrder`, `SetupMode`), EFI System Partition `.efi` signature scan, TCG2 Measured Boot logs, ACPI table checksums, CPUID/SMBIOS Type 4 & RDTSC hypervisor timing, SystemBigPoolInformation & CodeIntegrity logs, Raw NTFS `$Boot` & NVMe SMART Power-On Hours, IPv6 `Dhcpv6DUID` MAC leak check, TPM 2.0 PCR0 & EK cert, GPU DXGI/PCI, Monitor EDID, USBSTOR history. | Standard (~3–6s) |
-| **Deep** | Everything in Full **plus** **BSOD Minidump forensics** (`C:\Windows\Minidump\*.dmp`), full historical Windows Event Logs (`7045`, `104`, `1102`), Prefetch & **AppCompatCache (Shimcache)** execution traces, Machine SID, and deep section-by-section PE entropy/string inspection of ESP `.efi` binaries. | Thorough (longer) |
+| **Full** | Everything in Medium **plus** UEFI NVRAM (`BootOrder`, `SetupMode`), EFI System Partition `.efi` signature scan, TCG2 Measured Boot logs, ACPI table checksums, CPUID/SMBIOS Type 4 & RDTSC hypervisor timing, ETW/AMSI & WMI provider integrity, `SystemBigPoolInformation` & CodeIntegrity logs, Raw NTFS `$Boot` & NVMe SMART Power-On Hours, IPv6 `Dhcpv6DUID` & ARP/DHCP checks, TPM 2.0 PCR0 & EK cert, GPU DXGI/PCI, Monitor EDID, USBSTOR history. | Standard (~3–6s) |
+| **Deep** | Everything in Full **plus** **BSOD Minidump forensics** (`C:\Windows\Minidump\*.dmp`), full historical Windows Event Logs (`7045`, `104`, `1102`), Prefetch & **AppCompatCache (Shimcache)** execution traces, Machine SID, **NTFS USN Journal (`$UsnJrnl`)** deleted driver traces, and deep section-by-section PE entropy/string inspection of ESP `.efi` binaries. | Thorough (longer) |
 | **Custom** | Toggle any individual check on or off in the UI or via `--enable` / `--disable`. | Custom |
 
 ### Suspicious & Random-Named Kernel Driver Detection
@@ -104,6 +104,12 @@ Simply double-click `build\Release\IsItTrue.exe` (Run as Administrator for full 
 
 # Compare current system fingerprints against a saved baseline
 .\build\Release\IsItTrue.exe --cli --preset medium --compare-baseline baseline.json
+
+# Privacy-redacted report safe for public sharing (masks serials, MACs, GUIDs, SIDs, paths)
+.\build\Release\IsItTrue.exe --cli --preset full --redact --out-html safe_report.html
+
+# Use custom external BYOVD / spoofer signature rules
+.\build\Release\IsItTrue.exe --cli --rules rules\signatures.json
 
 # List all toggleable check IDs
 .\build\Release\IsItTrue.exe --list-checks

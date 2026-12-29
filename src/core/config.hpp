@@ -62,12 +62,15 @@ struct ScanChecksConfig {
     bool deep_execution_artifacts = false;
     bool deep_esp_pe_entropy = false;
     bool deep_shimcache_sid = false;
+    bool deep_usn_journal = false;
 
-    // v2.0 Advanced Integrity Vectors & System Fingerprint
+    // Advanced Integrity Vectors & System Fingerprint (all optional)
     bool api_inline_hooks = true;
+    bool etw_amsi_wmi_integrity = true;
     bool cpu_hypervisor_timing = true;
     bool storage_gpt_ntfs_smart = true;
     bool network_ipv6_duid_leak = true;
+    bool network_arp_dhcp_leaks = true;
     bool kernel_bigpool_ci_logs = true;
     bool fingerprint_enabled = true;
 };
@@ -80,6 +83,9 @@ struct ScanConfig {
     bool show_help = false;
     bool simulate_spoof_fixture = false;
     bool fingerprint_only = false;
+    bool redact_pii = false;
+    bool redact_hashes = false;
+    std::string rules_path;
     std::string out_json_path;
     std::string out_html_path;
     std::string save_baseline_path;

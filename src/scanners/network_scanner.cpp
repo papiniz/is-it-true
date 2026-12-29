@@ -239,6 +239,48 @@ void RunNetworkScanner(const ScanConfig& cfg, const EnvironmentBaseline& base, s
         }
     }
 
+    // ARP / Neighbor Table & DHCP Lease Trace Check
+    if (cfg.checks.network_arp_dhcp_leaks) {
+        ULONG arp_sz = 0;
+        GetIpNetTable(nullptr, &arp_sz, FALSE);
+        int arp_entries = 0;
+        if (arp_sz > 0) {
+            std::vector<uint8_t> arp_buf(arp_sz);
+            auto* tbl = reinterpret_cast<MIB_IPNETTABLE*>(arp_buf.data());
+            if (GetIpNetTable(tbl, &arp_sz, FALSE) == NO_ERROR) {
+                arp_entries = static_cast<int>(tbl->dwNumEntries);
+            }
+        }
+
+        int dhcp_leases = 0;
+        HKEY hTcp = nullptr;
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\Interfaces",
+                          0, KEY_READ | KEY_WOW64_64KEY, &hTcp) == ERROR_SUCCESS) {
+            wchar_t guid_sub[128]{};
+            DWORD idx = 0;
+            while (true) {
+                DWORD glen = 128;
+                if (RegEnumKeyExW(hTcp, idx++, guid_sub, &glen, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
+                std::wstring sk = std::wstring(L"SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\Interfaces\\") + guid_sub;
+                std::string dip;
+                if (ReadRegString(HKEY_LOCAL_MACHINE, sk.c_str(), L"DhcpIPAddress", dip) && !dip.empty() && dip != "0.0.0.0") {
+                    dhcp_leases++;
+                }
+            }
+            RegCloseKey(hTcp);
+        }
+
+        EvidenceItem arp_ev;
+        arp_ev.id = "NET_ARP_DHCP_TRACE";
+        arp_ev.layer = LayerId::NETWORK;
+        arp_ev.status = CheckStatus::INFO;
+        arp_ev.title_en = "ARP neighbor cache & DHCP interface leases inspected";
+        arp_ev.title_tr = "ARP komşu önbelleği ve DHCP kiralama kayıtları incelendi";
+        arp_ev.detail_en = "ARP entries=" + std::to_string(arp_entries) + ", active DHCP interfaces=" + std::to_string(dhcp_leases);
+        arp_ev.detail_tr = "ARP girdisi=" + std::to_string(arp_entries) + ", aktif DHCP arayüzü=" + std::to_string(dhcp_leases);
+        out.push_back(arp_ev);
+    }
+
     if (mac_mismatches == 0 && physical_checked > 0) {
         EvidenceItem pass;
         pass.id = "NET_MAC_CONSISTENT";

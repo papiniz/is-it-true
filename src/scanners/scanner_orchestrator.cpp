@@ -2,6 +2,7 @@
 #include "core/anomaly_engine.hpp"
 #include "core/environment_classifier.hpp"
 #include "core/fingerprint_engine.hpp"
+#include "core/redactor.hpp"
 #include "core/utils.hpp"
 
 #include <windows.h>
@@ -105,8 +106,8 @@ ScanReport ExecuteScan(const ScanConfig& cfg, ProgressCallback on_progress) {
             RunCpuHypervisorScanner(cfg, report.baseline, report.items);
         }
 
-        ReportStep(5, "Checking NTDLL / Win32 API Inline Hooks...", "NTDLL / Win32 API Inline Kancaları kontrol ediliyor...");
-        if (cfg.checks.api_inline_hooks) {
+        ReportStep(5, "Checking NTDLL / Win32 API Inline Hooks & ETW/WMI...", "NTDLL / Win32 API Kancaları ve ETW/WMI kontrol ediliyor...");
+        if (cfg.checks.api_inline_hooks || cfg.checks.etw_amsi_wmi_integrity) {
             RunMemoryHooksScanner(cfg, report.baseline, report.items);
         }
 
@@ -125,9 +126,10 @@ ScanReport ExecuteScan(const ScanConfig& cfg, ProgressCallback on_progress) {
             RunStorageScanner(cfg, report.baseline, report.items);
         }
 
-        ReportStep(8, "Scanning Network / NDIS / IPv6 DUID...", "Ağ / NDIS / IPv6 DUID taranıyor...");
+        ReportStep(8, "Scanning Network / NDIS / IPv6 DUID / ARP & DHCP...", "Ağ / NDIS / IPv6 DUID / ARP & DHCP taranıyor...");
         if (cfg.checks.network_permanent_vs_current_mac || cfg.checks.network_oui_laa_check ||
-            cfg.checks.network_ndis_filters || cfg.checks.network_ipv6_duid_leak) {
+            cfg.checks.network_ndis_filters || cfg.checks.network_ipv6_duid_leak ||
+            cfg.checks.network_arp_dhcp_leaks) {
             RunNetworkScanner(cfg, report.baseline, report.items);
         }
 
@@ -144,9 +146,10 @@ ScanReport ExecuteScan(const ScanConfig& cfg, ProgressCallback on_progress) {
             RunTelemetryScanner(cfg, report.baseline, report.items);
         }
 
-        ReportStep(11, "Running Deep Forensics (BSOD Minidumps, Logs, Shimcache)...", "Derin Adli Analiz (BSOD Minidump, Loglar, Shimcache) çalışıyor...");
+        ReportStep(11, "Running Deep Forensics (BSOD, Logs, Shimcache, USN Journal)...", "Derin Adli Analiz (BSOD, Loglar, Shimcache, USN Journal) çalışıyor...");
         if (cfg.checks.deep_bsod_minidumps || cfg.checks.deep_full_event_logs ||
-            cfg.checks.deep_execution_artifacts || cfg.checks.deep_shimcache_sid) {
+            cfg.checks.deep_execution_artifacts || cfg.checks.deep_shimcache_sid ||
+            cfg.checks.deep_usn_journal) {
             RunDeepForensicsScanner(cfg, report.baseline, report.items);
         }
 
@@ -161,6 +164,10 @@ ScanReport ExecuteScan(const ScanConfig& cfg, ProgressCallback on_progress) {
             std::string berr;
             FingerprintEngine::CompareWithBaselineJson(report.fingerprints, cfg.compare_baseline_path, berr);
         }
+    }
+
+    if (cfg.redact_pii) {
+        Redactor::RedactReport(report, cfg.redact_hashes);
     }
 
     auto t1 = std::chrono::steady_clock::now();

@@ -171,7 +171,11 @@ static NTSTATUS HandleCheckIrpHooks(PIRP Irp, ULONG outLen, PULONG_PTR bytesWrit
     CheckOneTargetIrp(L"\\Driver\\stornvme", "stornvme.sys", IRP_MJ_DEVICE_CONTROL, mods, resp);
     CheckOneTargetIrp(L"\\Driver\\stornvme", "stornvme.sys", IRP_MJ_INTERNAL_DEVICE_CONTROL, mods, resp);
     CheckOneTargetIrp(L"\\Driver\\partmgr",  "partmgr.sys",  IRP_MJ_DEVICE_CONTROL, mods, resp);
+    CheckOneTargetIrp(L"\\Driver\\mountmgr", "mountmgr.sys", IRP_MJ_DEVICE_CONTROL, mods, resp);
+    CheckOneTargetIrp(L"\\Driver\\volmgr",   "volmgr.sys",   IRP_MJ_DEVICE_CONTROL, mods, resp);
+    CheckOneTargetIrp(L"\\Driver\\ACPI",     "acpi.sys",     IRP_MJ_DEVICE_CONTROL, mods, resp);
     CheckOneTargetIrp(L"\\Driver\\ndis",     "ndis.sys",     IRP_MJ_DEVICE_CONTROL, mods, resp);
+    CheckOneTargetIrp(L"\\Driver\\tcpip",    "tcpip.sys",    IRP_MJ_DEVICE_CONTROL, mods, resp);
     CheckOneTargetIrp(L"\\Driver\\nsiproxy", "nsiproxy.sys", IRP_MJ_DEVICE_CONTROL, mods, resp);
     CheckOneTargetIrp(L"\\Driver\\TPM",      "tpm.sys",      IRP_MJ_DEVICE_CONTROL, mods, resp);
 

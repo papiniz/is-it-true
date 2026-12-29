@@ -11,7 +11,7 @@ namespace {
 
 void PrintHelp(isittrue::Language lang) {
     using isittrue::Tr;
-    std::cout << "Is It True? (is-it-true) v2.0.0\n"
+    std::cout << "Is It True? (is-it-true) v1.0.0\n"
               << Tr(lang,
                     "Multi-layer HWID Spoofer & Forensic Detector (Dear ImGui GUI + CLI)\n\n",
                     "Çok katmanlı HWID Spoofer ve Adli Analiz Aracı (Dear ImGui Arayüz + CLI)\n\n")
@@ -27,6 +27,9 @@ void PrintHelp(isittrue::Language lang) {
               << "  --fingerprint-only                Generate MD5/SHA1/SHA256/SHA512 fingerprints only\n"
               << "  --save-baseline <path>            Save component fingerprint baseline JSON\n"
               << "  --compare-baseline <path>         Compare current fingerprints against baseline JSON\n"
+              << "  --redact                          Privacy mode: mask PII (serials, MACs, GUIDs, SID, paths)\n"
+              << "  --redact-hashes                   Privacy mode + also mask MD5/SHA1/SHA256/SHA512 digests\n"
+              << "  --rules <path>                    Custom external rules JSON (default: rules/signatures.json)\n"
               << "  --out-json <path>                 Write full forensic JSON report\n"
               << "  --out-html <path>                 Write self-contained HTML report\n"
               << "  --simulate-spoof                  Run dry-run multi-layer spoof fixture\n"
