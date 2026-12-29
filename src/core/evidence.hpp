@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/config.hpp"
+#include "core/fingerprint_engine.hpp"
 #include "core/i18n.hpp"
 #include <cstdint>
 #include <string>
@@ -98,7 +99,7 @@ struct LayerSummary {
 };
 
 struct ScanReport {
-    std::string app_version = "1.0.0";
+    std::string app_version = "2.0.0";
     std::string timestamp_utc;
     std::string hostname;
     ScanPreset preset = ScanPreset::Full;
@@ -108,6 +109,7 @@ struct ScanReport {
     EnvironmentBaseline baseline;
     std::vector<EvidenceItem> items;
     std::vector<LayerSummary> layer_summaries;
+    SystemFingerprintReport fingerprints;
 
     double global_anomaly_ratio_pct = 0.0; // [0, 100]
     double convergence_multiplier = 1.0;

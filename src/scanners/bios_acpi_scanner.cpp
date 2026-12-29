@@ -188,10 +188,29 @@ SmbiosParsed ParseRawSmbiosBuffer(const uint8_t* data, size_t len) {
         } else if (type == 3 && struct_len >= 0x09) {
             parsed.chassis_manufacturer = GetSmbiosString(strings, fields[0x04]);
             parsed.chassis_serial = GetSmbiosString(strings, fields[0x07]);
+        } else if (type == 4 && struct_len >= 0x1A) {
+            if (parsed.processor_id_raw == 0) {
+                std::memcpy(&parsed.processor_id_raw, fields + 0x08, sizeof(uint64_t));
+                parsed.processor_version = GetSmbiosString(strings, fields[0x10]);
+            }
         } else if (type == 17 && struct_len >= 0x1B) {
-            std::string mser = GetSmbiosString(strings, fields[0x18]);
-            if (!mser.empty() && !IsBenignOemPlaceholder(mser)) {
-                parsed.memory_serials.push_back(mser);
+            uint16_t sz = 0;
+            std::memcpy(&sz, fields + 0x0C, 2);
+            if (sz > 0 && sz != 0xFFFF) {
+                MemoryDeviceInfo mdi;
+                mdi.size_mb = sz;
+                if (struct_len >= 0x17) {
+                    std::memcpy(&mdi.speed_mhz, fields + 0x15, 2);
+                }
+                mdi.manufacturer = GetSmbiosString(strings, fields[0x17]);
+                mdi.serial = GetSmbiosString(strings, fields[0x18]);
+                if (struct_len >= 0x1B) {
+                    mdi.part_number = GetSmbiosString(strings, fields[0x1A]);
+                }
+                if (!mdi.serial.empty() && !IsBenignOemPlaceholder(mdi.serial)) {
+                    parsed.memory_serials.push_back(mdi.serial);
+                }
+                parsed.memory_devices.push_back(std::move(mdi));
             }
         } else if (type == 127) {
             break;
@@ -201,6 +220,16 @@ SmbiosParsed ParseRawSmbiosBuffer(const uint8_t* data, size_t len) {
     }
 
     return parsed;
+}
+
+SmbiosParsed ReadLocalSmbios(std::vector<uint8_t>* out_raw) {
+    DWORD needed = GetSystemFirmwareTable('RSMB', 0, nullptr, 0);
+    if (needed == 0) return {};
+    std::vector<uint8_t> raw(needed);
+    if (GetSystemFirmwareTable('RSMB', 0, raw.data(), needed) != needed) return {};
+    SmbiosParsed p = ParseRawSmbiosBuffer(raw.data(), raw.size());
+    if (out_raw) *out_raw = std::move(raw);
+    return p;
 }
 
 bool ValidateAcpiTableChecksum(const uint8_t* data, size_t len) {

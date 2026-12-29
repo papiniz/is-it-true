@@ -19,6 +19,8 @@ void RunTpmScanner(const ScanConfig& cfg, const EnvironmentBaseline& base, std::
 void RunPeripheralScanner(const ScanConfig& cfg, const EnvironmentBaseline& base, std::vector<EvidenceItem>& out);
 void RunTelemetryScanner(const ScanConfig& cfg, const EnvironmentBaseline& base, std::vector<EvidenceItem>& out);
 void RunDeepForensicsScanner(const ScanConfig& cfg, const EnvironmentBaseline& base, std::vector<EvidenceItem>& out);
+void RunMemoryHooksScanner(const ScanConfig& cfg, const EnvironmentBaseline& base, std::vector<EvidenceItem>& out);
+void RunCpuHypervisorScanner(const ScanConfig& cfg, const EnvironmentBaseline& base, std::vector<EvidenceItem>& out);
 
 ScanReport ExecuteScan(const ScanConfig& cfg, ProgressCallback on_progress = nullptr);
 

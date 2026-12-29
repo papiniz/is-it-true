@@ -68,6 +68,7 @@ add_library(is_it_true_core STATIC
     src/core/utils.cpp
     src/core/environment_classifier.cpp
     src/core/anomaly_engine.cpp
+    src/core/fingerprint_engine.cpp
     src/scanners/efi_scanner.cpp
     src/scanners/bios_acpi_scanner.cpp
     src/scanners/kernel_scanner.cpp
@@ -77,6 +78,8 @@ add_library(is_it_true_core STATIC
     src/scanners/peripheral_scanner.cpp
     src/scanners/telemetry_scanner.cpp
     src/scanners/deep_forensics_scanner.cpp
+    src/scanners/memory_hooks_scanner.cpp
+    src/scanners/cpu_hypervisor_scanner.cpp
     src/scanners/scanner_orchestrator.cpp
     src/report/console_reporter.cpp
     src/report/json_reporter.cpp
@@ -104,6 +107,8 @@ target_link_libraries(is_it_true_core PUBLIC
     ncrypt
     wevtapi
     advapi32
+    bcrypt
+    secur32
     version
     shell32
 )
@@ -137,6 +142,7 @@ add_executable(is_it_true_tests
     tests/test_main.cpp
     tests/test_anomaly_engine.cpp
     tests/test_parsers.cpp
+    tests/test_advanced_and_fingerprint.cpp
 )
 target_link_libraries(is_it_true_tests PRIVATE
     is_it_true_core

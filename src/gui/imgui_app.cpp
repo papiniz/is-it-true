@@ -1,5 +1,6 @@
 #include "gui/imgui_app.hpp"
 #include "core/anomaly_engine.hpp"
+#include "core/fingerprint_engine.hpp"
 #include "core/utils.hpp"
 #include "report/reporters.hpp"
 #include "scanners/scanners.hpp"
@@ -274,7 +275,7 @@ int RunImGuiApp(ScanConfig initial_config) {
     ScanConfig cfg = initial_config;
     std::atomic<bool> is_scanning{false};
     std::atomic<int> prog_step{0};
-    std::atomic<int> prog_total{10};
+    std::atomic<int> prog_total{12};
     std::mutex state_mtx;
     std::string prog_msg;
     ScanReport current_report;
@@ -409,16 +410,21 @@ int RunImGuiApp(ScanConfig initial_config) {
             ToggleCheck("\\Driver Object Namespace", "\\Driver Nesne Dizini", cfg.checks.kernel_unlinked_hidden_drivers);
             ToggleCheck("BYOVD / Mapper Drivers", "BYOVD / Mapper Sürücüleri", cfg.checks.kernel_byovd_artifacts);
             ToggleCheck("Code Integrity (DSE/TestSign)", "Kod Bütünlüğü (DSE/TestSign)", cfg.checks.kernel_code_integrity);
+            ToggleCheck("NTDLL/Win32 API Inline Hooks", "NTDLL/Win32 API Inline Kancaları", cfg.checks.api_inline_hooks);
+            ToggleCheck("CPUID / RDTSC Hypervisor Timing", "CPUID / RDTSC Hipervizör Zamanlaması", cfg.checks.cpu_hypervisor_timing);
+            ToggleCheck("BigPool & CI Operational Logs", "BigPool & CI Engelleme Günlükleri", cfg.checks.kernel_bigpool_ci_logs);
             ToggleCheck("Optional Driver IRP Hooks", "Opsiyonel Sürücü IRP Kancaları", cfg.checks.kernel_optional_driver_ioctl);
         }
         if (ImGui::CollapsingHeader(Tr(lang, "Storage / Network / TPM", "Depolama / Ağ / TPM"))) {
             ToggleCheck("Disk IOCTL <-> WMI Cross-Check", "Disk IOCTL <-> WMI Çapraz Kontrol", cfg.checks.storage_cross_ioctl_wmi_reg);
             ToggleCheck("Raw NVMe Identify Query", "Ham NVMe Identify Sorgusu", cfg.checks.storage_raw_nvme_ata);
+            ToggleCheck("Raw NTFS $Boot & NVMe SMART", "Ham NTFS $Boot & NVMe SMART", cfg.checks.storage_gpt_ntfs_smart);
             ToggleCheck("Disk Class Filter Drivers", "Disk Sınıfı Filtre Sürücüleri", cfg.checks.storage_filter_drivers);
             ToggleCheck("Volume Serial Number", "Birim Seri Numarası", cfg.checks.storage_volume_serial);
             ToggleCheck("NIC Permanent vs Active MAC", "Ağ Kartı Kalıcı vs Aktif MAC", cfg.checks.network_permanent_vs_current_mac);
             ToggleCheck("OUI / LAA MAC Check", "OUI / LAA MAC Kontrolü", cfg.checks.network_oui_laa_check);
             ToggleCheck("Registry MAC Overrides", "Kayıt Defteri MAC Ezmesi", cfg.checks.network_ndis_filters);
+            ToggleCheck("IPv6 Dhcpv6DUID MAC Leak", "IPv6 Dhcpv6DUID MAC Sızıntısı", cfg.checks.network_ipv6_duid_leak);
             ToggleCheck("TPM 2.0 Capabilities & PCR0", "TPM 2.0 Özellikleri & PCR0", cfg.checks.tpm_capabilities_pcr);
             ToggleCheck("TPM EK Certificate", "TPM EK Sertifikası", cfg.checks.tpm_ek_certificate);
         }
@@ -428,11 +434,13 @@ int RunImGuiApp(ScanConfig initial_config) {
             ToggleCheck("USBSTOR History", "USBSTOR Geçmişi", cfg.checks.peripheral_usb_history);
             ToggleCheck("GUID Timestamp Correlation", "GUID Zaman Korelasyonu", cfg.checks.telemetry_guid_timestamp_correlation);
             ToggleCheck("EventLog Service Health", "EventLog Servis Durumu", cfg.checks.telemetry_basic_event_logs);
+            ToggleCheck("Multi-Hash System Fingerprints", "Çoklu Sistem Parmak İzleri", cfg.checks.fingerprint_enabled);
         }
         if (ImGui::CollapsingHeader(Tr(lang, "Deep Forensics (Slow)", "Derin Adli Analiz (Yavaş)"), ImGuiTreeNodeFlags_DefaultOpen)) {
             ToggleCheck("BSOD Minidump Forensics", "BSOD Minidump Analizi", cfg.checks.deep_bsod_minidumps);
             ToggleCheck("Full Event Logs (7045/104/1102)", "Tam Olay Günlükleri (7045/104/1102)", cfg.checks.deep_full_event_logs);
             ToggleCheck("Prefetch Execution Traces", "Prefetch Çalıştırma İzleri", cfg.checks.deep_execution_artifacts);
+            ToggleCheck("Shimcache (AppCompat) & SID", "Shimcache (AppCompat) & SID", cfg.checks.deep_shimcache_sid);
             ToggleCheck("Deep ESP PE Entropy & Strings", "Derin ESP PE Entropi & Dizeler", cfg.checks.deep_esp_pe_entropy);
         }
         ImGui::EndDisabled();
@@ -510,79 +518,188 @@ int RunImGuiApp(ScanConfig initial_config) {
             ImGui::Columns(1);
             ImGui::Separator();
 
-            // Layer Anomaly Bars
-            if (ImGui::CollapsingHeader(Tr(lang, "Layer Anomaly Ratios", "Katman Tuhaflık Oranları"), ImGuiTreeNodeFlags_DefaultOpen)) {
-                ImGui::Columns(3, "##LayerBars", false);
-                for (const auto& l : rep_copy.layer_summaries) {
-                    if (l.checks_total == 0) continue;
-                    ImGui::Text("%s (%.1f%%)", LayerName(l.layer, lang), l.anomaly_ratio_pct);
-                    ImVec4 bar_col = (l.anomaly_ratio_pct >= 50.0) ? ImVec4(0.95f, 0.30f, 0.28f, 1.0f)
-                                   : (l.anomaly_ratio_pct >= 20.0) ? ImVec4(0.85f, 0.64f, 0.15f, 1.0f)
-                                                                   : ImVec4(0.24f, 0.72f, 0.32f, 1.0f);
-                    ImGui::PushStyleColor(ImGuiCol_PlotHistogram, bar_col);
-                    ImGui::ProgressBar(static_cast<float>(l.anomaly_ratio_pct / 100.0), ImVec2(-1, 10), "");
-                    ImGui::PopStyleColor();
-                    ImGui::NextColumn();
+            if (ImGui::BeginTabBar("##MainTabs")) {
+                if (ImGui::BeginTabItem(Tr(lang, "Forensic Scan & Anomaly Report", "Adli Tarama ve Tuhaflık Raporu"))) {
+                    // Layer Anomaly Bars
+                    if (ImGui::CollapsingHeader(Tr(lang, "Layer Anomaly Ratios", "Katman Tuhaflık Oranları"), ImGuiTreeNodeFlags_DefaultOpen)) {
+                        ImGui::Columns(3, "##LayerBars", false);
+                        for (const auto& l : rep_copy.layer_summaries) {
+                            if (l.checks_total == 0) continue;
+                            ImGui::Text("%s (%.1f%%)", LayerName(l.layer, lang), l.anomaly_ratio_pct);
+                            ImVec4 bar_col = (l.anomaly_ratio_pct >= 50.0) ? ImVec4(0.95f, 0.30f, 0.28f, 1.0f)
+                                           : (l.anomaly_ratio_pct >= 20.0) ? ImVec4(0.85f, 0.64f, 0.15f, 1.0f)
+                                                                           : ImVec4(0.24f, 0.72f, 0.32f, 1.0f);
+                            ImGui::PushStyleColor(ImGuiCol_PlotHistogram, bar_col);
+                            ImGui::ProgressBar(static_cast<float>(l.anomaly_ratio_pct / 100.0), ImVec2(-1, 10), "");
+                            ImGui::PopStyleColor();
+                            ImGui::NextColumn();
+                        }
+                        ImGui::Columns(1);
+                    }
+
+                    // Evidence Filter & Table
+                    ImGui::Separator();
+                    auto FltBtn = [&](const char* lbl, int idx) {
+                        if (status_filter == idx) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.31f, 0.43f, 0.96f, 1.0f));
+                        if (ImGui::Button(lbl)) status_filter = idx;
+                        if (status_filter == idx) ImGui::PopStyleColor();
+                        ImGui::SameLine();
+                    };
+                    FltBtn(Tr(lang, "All", "Tümü"), 0);
+                    FltBtn(Tr(lang, "Anomalies", "Anomaliler"), 1);
+                    FltBtn(Tr(lang, "Suppressed", "Bastırılanlar"), 2);
+                    FltBtn(Tr(lang, "Passed", "Geçenler"), 3);
+                    FltBtn(Tr(lang, "Skipped", "Atlananlar"), 4);
+                    ImGui::SetNextItemWidth(220);
+                    ImGui::InputTextWithHint("##Search", Tr(lang, "Filter text...", "Ara..."), search_buf, sizeof(search_buf));
+
+                    if (ImGui::BeginTable("##EvidenceTable", 4,
+                        ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_Resizable | ImGuiTableFlags_ScrollY)) {
+                        ImGui::TableSetupColumn(Tr(lang, "Status", "Durum"), ImGuiTableColumnFlags_WidthFixed, 105.0f);
+                        ImGui::TableSetupColumn(Tr(lang, "Layer", "Katman"), ImGuiTableColumnFlags_WidthFixed, 175.0f);
+                        ImGui::TableSetupColumn(Tr(lang, "Check", "Kontrol"), ImGuiTableColumnFlags_WidthStretch, 0.45f);
+                        ImGui::TableSetupColumn(Tr(lang, "Details", "Detaylar"), ImGuiTableColumnFlags_WidthStretch, 0.55f);
+                        ImGui::TableHeadersRow();
+
+                        std::string q = ToLower(search_buf);
+                        for (const auto& it : rep_copy.items) {
+                            if (status_filter == 1 && it.status != CheckStatus::ANOMALY) continue;
+                            if (status_filter == 2 && it.status != CheckStatus::SUPPRESSED) continue;
+                            if (status_filter == 3 && it.status != CheckStatus::PASS) continue;
+                            if (status_filter == 4 && it.status != CheckStatus::SKIPPED) continue;
+
+                            std::string title = TrStr(lang, it.title_en, it.title_tr);
+                            std::string det = TrStr(lang, it.detail_en, it.detail_tr);
+                            if (!q.empty()) {
+                                if (ToLower(title).find(q) == std::string::npos &&
+                                    ToLower(det).find(q) == std::string::npos &&
+                                    ToLower(it.id).find(q) == std::string::npos) {
+                                    continue;
+                                }
+                            }
+
+                            ImGui::TableNextRow();
+                            ImGui::TableSetColumnIndex(0);
+                            ImGui::TextColored(StatusColorVec(it.status), "%s", StatusName(it.status, lang));
+                            ImGui::TableSetColumnIndex(1);
+                            ImGui::TextUnformatted(LayerName(it.layer, lang));
+                            ImGui::TableSetColumnIndex(2);
+                            ImGui::TextWrapped("%s", title.c_str());
+                            ImGui::TableSetColumnIndex(3);
+                            ImGui::TextWrapped("%s", det.c_str());
+                            if (!it.suppression_reason_en.empty()) {
+                                ImGui::TextColored(ImVec4(0.85f, 0.64f, 0.15f, 1.0f), "(%s)",
+                                                   TrStr(lang, it.suppression_reason_en, it.suppression_reason_tr).c_str());
+                            }
+                        }
+                        ImGui::EndTable();
+                    }
+                    ImGui::EndTabItem();
                 }
-                ImGui::Columns(1);
-            }
 
-            // Evidence Filter & Table
-            ImGui::Separator();
-            auto FltBtn = [&](const char* lbl, int idx) {
-                if (status_filter == idx) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.31f, 0.43f, 0.96f, 1.0f));
-                if (ImGui::Button(lbl)) status_filter = idx;
-                if (status_filter == idx) ImGui::PopStyleColor();
-                ImGui::SameLine();
-            };
-            FltBtn(Tr(lang, "All", "Tümü"), 0);
-            FltBtn(Tr(lang, "Anomalies", "Anomaliler"), 1);
-            FltBtn(Tr(lang, "Suppressed", "Bastırılanlar"), 2);
-            FltBtn(Tr(lang, "Passed", "Geçenler"), 3);
-            FltBtn(Tr(lang, "Skipped", "Atlananlar"), 4);
-            ImGui::SetNextItemWidth(220);
-            ImGui::InputTextWithHint("##Search", Tr(lang, "Filter text...", "Ara..."), search_buf, sizeof(search_buf));
+                if (ImGui::BeginTabItem(Tr(lang, "System Fingerprint (MD5/SHA1/SHA256/SHA512)",
+                                           "Sistem Parmak İzi (MD5/SHA1/SHA256/SHA512)"))) {
+                    if (!rep_copy.fingerprints.generated) {
+                        ImGui::TextDisabled("%s", Tr(lang, "Fingerprints disabled in current config.", "Mevcut ayarlarda parmak izi kapalı."));
+                    } else {
+                        const auto& fp = rep_copy.fingerprints;
+                        if (ImGui::Button(Tr(lang, "Save Baseline (baseline.json)", "Referans Kaydet (baseline.json)"))) {
+                            if (FingerprintEngine::SaveBaselineJson(fp, "baseline.json")) {
+                                export_banner = Tr(lang, "Saved baseline.json", "baseline.json kaydedildi");
+                            }
+                        }
+                        ImGui::SameLine();
+                        if (ImGui::Button(Tr(lang, "Compare vs baseline.json", "baseline.json ile Karşılaştır"))) {
+                            std::lock_guard<std::mutex> lk(state_mtx);
+                            std::string berr;
+                            if (FingerprintEngine::CompareWithBaselineJson(current_report.fingerprints, "baseline.json", berr)) {
+                                export_banner = Tr(lang, "Baseline compared", "Referans karşılaştırıldı");
+                            } else {
+                                export_banner = berr;
+                            }
+                        }
 
-            if (ImGui::BeginTable("##EvidenceTable", 4,
-                ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_Resizable | ImGuiTableFlags_ScrollY)) {
-                ImGui::TableSetupColumn(Tr(lang, "Status", "Durum"), ImGuiTableColumnFlags_WidthFixed, 105.0f);
-                ImGui::TableSetupColumn(Tr(lang, "Layer", "Katman"), ImGuiTableColumnFlags_WidthFixed, 175.0f);
-                ImGui::TableSetupColumn(Tr(lang, "Check", "Kontrol"), ImGuiTableColumnFlags_WidthStretch, 0.45f);
-                ImGui::TableSetupColumn(Tr(lang, "Details", "Detaylar"), ImGuiTableColumnFlags_WidthStretch, 0.55f);
-                ImGui::TableHeadersRow();
+                        auto RenderMasterCard = [&](const char* uid, const char* title, const MultiHashDigest& d) {
+                            ImGui::BeginChild(uid, ImVec2(0, 125), true);
+                            ImGui::TextColored(ImVec4(0.45f, 0.68f, 1.0f, 1.0f), "%s", title);
+                            ImGui::SameLine(ImGui::GetWindowWidth() - 360);
+                            if (ImGui::SmallButton((std::string("Copy MD5##") + uid).c_str())) ImGui::SetClipboardText(d.md5.c_str());
+                            ImGui::SameLine();
+                            if (ImGui::SmallButton((std::string("Copy SHA1##") + uid).c_str())) ImGui::SetClipboardText(d.sha1.c_str());
+                            ImGui::SameLine();
+                            if (ImGui::SmallButton((std::string("Copy SHA256##") + uid).c_str())) ImGui::SetClipboardText(d.sha256.c_str());
+                            ImGui::SameLine();
+                            if (ImGui::SmallButton((std::string("Copy SHA512##") + uid).c_str())) ImGui::SetClipboardText(d.sha512.c_str());
 
-                std::string q = ToLower(search_buf);
-                for (const auto& it : rep_copy.items) {
-                    if (status_filter == 1 && it.status != CheckStatus::ANOMALY) continue;
-                    if (status_filter == 2 && it.status != CheckStatus::SUPPRESSED) continue;
-                    if (status_filter == 3 && it.status != CheckStatus::PASS) continue;
-                    if (status_filter == 4 && it.status != CheckStatus::SKIPPED) continue;
+                            ImGui::Text("MD5   : %s", d.md5.c_str());
+                            ImGui::Text("SHA1  : %s", d.sha1.c_str());
+                            ImGui::Text("SHA256: %s", d.sha256.c_str());
+                            ImGui::TextWrapped("SHA512: %s", d.sha512.c_str());
+                            ImGui::EndChild();
+                        };
 
-                    std::string title = TrStr(lang, it.title_en, it.title_tr);
-                    std::string det = TrStr(lang, it.detail_en, it.detail_tr);
-                    if (!q.empty()) {
-                        if (ToLower(title).find(q) == std::string::npos &&
-                            ToLower(det).find(q) == std::string::npos &&
-                            ToLower(it.id).find(q) == std::string::npos) {
-                            continue;
+                        RenderMasterCard("##MasterHW", Tr(lang, "ONE FINGERPRINT — HARDWARE ONLY (OS-Invariant)",
+                                                             "TEK PARMAK İZİ — YALNIZCA DONANIM"), fp.master_hardware);
+                        RenderMasterCard("##MasterFull", Tr(lang, "ONE FINGERPRINT — FULL SYSTEM (Hardware + OS)",
+                                                               "TEK PARMAK İZİ — TAM SİSTEM (Donanım + OS)"), fp.master_full_system);
+
+                        if (fp.has_baseline_diff) {
+                            ImGui::TextColored(ImVec4(0.9f, 0.8f, 0.3f, 1.0f), "%s (%s)",
+                                               Tr(lang, "Baseline Comparison Results", "Referans Karşılaştırma Sonuçları"),
+                                               fp.baseline_source_path.c_str());
+                            if (ImGui::BeginTable("##DiffTbl", 3, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg)) {
+                                ImGui::TableSetupColumn("Status", ImGuiTableColumnFlags_WidthFixed, 95.0f);
+                                ImGui::TableSetupColumn("Component", ImGuiTableColumnFlags_WidthFixed, 240.0f);
+                                ImGui::TableSetupColumn("SHA-256", ImGuiTableColumnFlags_WidthStretch);
+                                ImGui::TableHeadersRow();
+                                for (const auto& df : fp.diffs) {
+                                    ImGui::TableNextRow();
+                                    ImGui::TableSetColumnIndex(0);
+                                    ImGui::TextColored(df.status == "MATCH" ? ImVec4(0.25f, 0.75f, 0.35f, 1.0f)
+                                                                            : ImVec4(0.97f, 0.34f, 0.31f, 1.0f),
+                                                       "%s", df.status.c_str());
+                                    ImGui::TableSetColumnIndex(1);
+                                    ImGui::TextUnformatted(TrStr(lang, df.name_en, df.name_tr).c_str());
+                                    ImGui::TableSetColumnIndex(2);
+                                    ImGui::TextWrapped("%s", df.new_sha256.c_str());
+                                }
+                                ImGui::EndTable();
+                            }
+                        }
+
+                        if (ImGui::BeginTable("##CompFpTable", 4,
+                            ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_Resizable | ImGuiTableFlags_ScrollY)) {
+                            ImGui::TableSetupColumn(Tr(lang, "Component", "Parça"), ImGuiTableColumnFlags_WidthFixed, 200.0f);
+                            ImGui::TableSetupColumn(Tr(lang, "Summary", "Özet"), ImGuiTableColumnFlags_WidthStretch, 0.35f);
+                            ImGui::TableSetupColumn("MD5 / SHA-1 / SHA-256 / SHA-512", ImGuiTableColumnFlags_WidthStretch, 0.65f);
+                            ImGui::TableSetupColumn(Tr(lang, "Copy", "Kopyala"), ImGuiTableColumnFlags_WidthFixed, 90.0f);
+                            ImGui::TableHeadersRow();
+
+                            for (const auto& c : fp.components) {
+                                ImGui::TableNextRow();
+                                ImGui::TableSetColumnIndex(0);
+                                ImGui::TextWrapped("%s", TrStr(lang, c.name_en, c.name_tr).c_str());
+                                ImGui::TableSetColumnIndex(1);
+                                ImGui::TextWrapped("%s", c.summary.c_str());
+                                ImGui::TableSetColumnIndex(2);
+                                ImGui::TextWrapped("MD5: %s\nSHA1: %s\nSHA256: %s\nSHA512: %s",
+                                                   c.hashes.md5.c_str(), c.hashes.sha1.c_str(),
+                                                   c.hashes.sha256.c_str(), c.hashes.sha512.c_str());
+                                ImGui::TableSetColumnIndex(3);
+                                if (ImGui::SmallButton((std::string("Copy##") + c.id).c_str())) {
+                                    std::string all = c.id + "\nMD5=" + c.hashes.md5 +
+                                                      "\nSHA1=" + c.hashes.sha1 +
+                                                      "\nSHA256=" + c.hashes.sha256 +
+                                                      "\nSHA512=" + c.hashes.sha512;
+                                    ImGui::SetClipboardText(all.c_str());
+                                }
+                            }
+                            ImGui::EndTable();
                         }
                     }
-
-                    ImGui::TableNextRow();
-                    ImGui::TableSetColumnIndex(0);
-                    ImGui::TextColored(StatusColorVec(it.status), "%s", StatusName(it.status, lang));
-                    ImGui::TableSetColumnIndex(1);
-                    ImGui::TextUnformatted(LayerName(it.layer, lang));
-                    ImGui::TableSetColumnIndex(2);
-                    ImGui::TextWrapped("%s", title.c_str());
-                    ImGui::TableSetColumnIndex(3);
-                    ImGui::TextWrapped("%s", det.c_str());
-                    if (!it.suppression_reason_en.empty()) {
-                        ImGui::TextColored(ImVec4(0.85f, 0.64f, 0.15f, 1.0f), "(%s)",
-                                           TrStr(lang, it.suppression_reason_en, it.suppression_reason_tr).c_str());
-                    }
+                    ImGui::EndTabItem();
                 }
-                ImGui::EndTable();
+                ImGui::EndTabBar();
             }
         }
         ImGui::EndChild();

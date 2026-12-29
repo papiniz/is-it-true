@@ -55,6 +55,13 @@ void ScanConfig::ApplyPreset(ScanPreset p) {
     checks.deep_full_event_logs = false;
     checks.deep_execution_artifacts = false;
     checks.deep_esp_pe_entropy = false;
+    checks.deep_shimcache_sid = false;
+    checks.api_inline_hooks = false;
+    checks.cpu_hypervisor_timing = false;
+    checks.storage_gpt_ntfs_smart = false;
+    checks.network_ipv6_duid_leak = false;
+    checks.kernel_bigpool_ci_logs = false;
+    checks.fingerprint_enabled = true;
 
     // Medium: Fast core identity checks
     checks.bios_smbios_cross_check = true;
@@ -65,6 +72,7 @@ void ScanConfig::ApplyPreset(ScanPreset p) {
     checks.storage_volume_serial = true;
     checks.network_permanent_vs_current_mac = true;
     checks.telemetry_guid_timestamp_correlation = true;
+    checks.api_inline_hooks = true;
 
     if (p == ScanPreset::Medium) {
         return;
@@ -81,24 +89,29 @@ void ScanConfig::ApplyPreset(ScanPreset p) {
     checks.kernel_optional_driver_ioctl = true;
     checks.storage_raw_nvme_ata = true;
     checks.storage_filter_drivers = true;
+    checks.storage_gpt_ntfs_smart = true;
     checks.network_oui_laa_check = true;
     checks.network_ndis_filters = true;
+    checks.network_ipv6_duid_leak = true;
     checks.tpm_capabilities_pcr = true;
     checks.tpm_ek_certificate = true;
     checks.peripheral_gpu_dxgi_pci = true;
     checks.peripheral_monitor_edid = true;
     checks.peripheral_usb_history = true;
     checks.telemetry_basic_event_logs = true;
+    checks.cpu_hypervisor_timing = true;
+    checks.kernel_bigpool_ci_logs = true;
 
     if (p == ScanPreset::Full) {
         return;
     }
 
-    // Deep: Everything in Full + BSOD minidumps, full logs, execution artifacts, deep ESP PE entropy
+    // Deep: Everything in Full + BSOD minidumps, full logs, execution artifacts, deep ESP PE entropy, Shimcache/SID
     checks.deep_bsod_minidumps = true;
     checks.deep_full_event_logs = true;
     checks.deep_execution_artifacts = true;
     checks.deep_esp_pe_entropy = true;
+    checks.deep_shimcache_sid = true;
 }
 
 void ScanConfig::SyncPresetFromChecks() {
@@ -153,6 +166,13 @@ bool ScanConfig::SetCheckByName(const std::string& name, bool enabled) {
     else if (k == "deep_logs") checks.deep_full_event_logs = enabled;
     else if (k == "deep_artifacts") checks.deep_execution_artifacts = enabled;
     else if (k == "deep_esp_entropy") checks.deep_esp_pe_entropy = enabled;
+    else if (k == "deep_shimcache") checks.deep_shimcache_sid = enabled;
+    else if (k == "api_hooks") checks.api_inline_hooks = enabled;
+    else if (k == "cpu_timing") checks.cpu_hypervisor_timing = enabled;
+    else if (k == "storage_gpt_smart") checks.storage_gpt_ntfs_smart = enabled;
+    else if (k == "net_duid_leak") checks.network_ipv6_duid_leak = enabled;
+    else if (k == "kernel_bigpool_ci") checks.kernel_bigpool_ci_logs = enabled;
+    else if (k == "fingerprint") checks.fingerprint_enabled = enabled;
     else return false;
 
     SyncPresetFromChecks();
@@ -169,7 +189,8 @@ std::vector<std::string> ScanConfig::ListCheckNames() {
         "tpm_caps", "tpm_ek",
         "gpu_pci", "monitor_edid", "usb_history",
         "telemetry_guids", "telemetry_logs",
-        "deep_bsod", "deep_logs", "deep_artifacts", "deep_esp_entropy"
+        "deep_bsod", "deep_logs", "deep_artifacts", "deep_esp_entropy", "deep_shimcache",
+        "api_hooks", "cpu_timing", "storage_gpt_smart", "net_duid_leak", "kernel_bigpool_ci", "fingerprint"
     };
 }
 
@@ -209,6 +230,15 @@ bool ParseCliArguments(int argc, char** argv, ScanConfig& config, std::string& e
         } else if (low == "--simulate-spoof") {
             config.cli_mode = true;
             config.simulate_spoof_fixture = true;
+        } else if (low == "--fingerprint-only") {
+            config.cli_mode = true;
+            config.fingerprint_only = true;
+        } else if (low == "--save-baseline" && i + 1 < argc) {
+            config.cli_mode = true;
+            config.save_baseline_path = argv[++i];
+        } else if (low == "--compare-baseline" && i + 1 < argc) {
+            config.cli_mode = true;
+            config.compare_baseline_path = argv[++i];
         } else if (low == "--preset" && i + 1 < argc) {
             config.cli_mode = true;
             config.ApplyPreset(ParsePreset(argv[++i]));

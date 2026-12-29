@@ -180,8 +180,34 @@ std::string BuildHtmlReport(const ScanReport& report, Language lang) {
         }
         o << "</td></tr>\n";
     }
-    o << "</tbody></table></div>\n"
-      << "<script>function flt(s,b){document.querySelectorAll('.filters button').forEach(x=>x.classList.remove('active'));b.classList.add('active');"
+    o << "</tbody></table></div>\n";
+
+    if (report.fingerprints.generated) {
+        const auto& fp = report.fingerprints;
+        o << "<div class=\"card\" style=\"margin-top:20px\"><h3 style=\"margin-top:0\">"
+          << Tr(lang, "System & Component Fingerprints (MD5 / SHA-1 / SHA-256 / SHA-512)",
+                   "Sistem ve Parça Parmak İzleri (MD5 / SHA-1 / SHA-256 / SHA-512)") << "</h3>\n";
+        auto EmitMaster = [&](const char* title, const MultiHashDigest& d) {
+            o << "<div style=\"background:#0d1117;border:1px solid var(--border);border-radius:10px;padding:12px;margin-bottom:12px;font-family:Consolas,monospace;font-size:12px;word-break:break-all\">"
+              << "<strong style=\"color:#58a6ff\">" << title << "</strong><br>"
+              << "MD5: " << d.md5 << "<br>SHA1: " << d.sha1 << "<br>SHA256: " << d.sha256 << "<br>SHA512: " << d.sha512
+              << "</div>\n";
+        };
+        EmitMaster(Tr(lang, "ONE FINGERPRINT — HARDWARE ONLY (OS-Invariant)", "TEK PARMAK İZİ — YALNIZCA DONANIM"), fp.master_hardware);
+        EmitMaster(Tr(lang, "ONE FINGERPRINT — FULL SYSTEM", "TEK PARMAK İZİ — TAM SİSTEM"), fp.master_full_system);
+
+        o << "<table><thead><tr><th>Component</th><th>Summary</th><th>Digests (MD5 / SHA1 / SHA256 / SHA512)</th></tr></thead><tbody>\n";
+        for (const auto& c : fp.components) {
+            o << "<tr><td><strong>" << HtmlEscape(TrStr(lang, c.name_en, c.name_tr)) << "</strong></td>"
+              << "<td>" << HtmlEscape(c.summary) << "</td>"
+              << "<td style=\"font-family:Consolas,monospace;font-size:11px;word-break:break-all\">"
+              << "MD5: " << c.hashes.md5 << "<br>SHA1: " << c.hashes.sha1
+              << "<br>SHA256: " << c.hashes.sha256 << "<br>SHA512: " << c.hashes.sha512 << "</td></tr>\n";
+        }
+        o << "</tbody></table></div>\n";
+    }
+
+    o << "<script>function flt(s,b){document.querySelectorAll('.filters button').forEach(x=>x.classList.remove('active'));b.classList.add('active');"
       << "document.querySelectorAll('#evtbl tbody tr').forEach(r=>{r.style.display=(s==='ALL'||r.dataset.st===s)?'':'none';});}</script>\n"
       << "</div></body></html>\n";
     return o.str();

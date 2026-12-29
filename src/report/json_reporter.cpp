@@ -96,7 +96,38 @@ std::string BuildJsonReport(const ScanReport& report) {
         o << "      \"suppression_reason_en\": \"" << JsonEscape(it.suppression_reason_en) << "\"\n";
         o << "    }" << (i + 1 < report.items.size() ? "," : "") << "\n";
     }
-    o << "  ]\n";
+    o << "  ],\n";
+
+    o << "  \"fingerprints\": {\n";
+    o << "    \"generated\": " << (report.fingerprints.generated ? "true" : "false") << ",\n";
+    o << "    \"master_hardware\": {\n";
+    o << "      \"md5\": \"" << report.fingerprints.master_hardware.md5 << "\",\n";
+    o << "      \"sha1\": \"" << report.fingerprints.master_hardware.sha1 << "\",\n";
+    o << "      \"sha256\": \"" << report.fingerprints.master_hardware.sha256 << "\",\n";
+    o << "      \"sha512\": \"" << report.fingerprints.master_hardware.sha512 << "\"\n";
+    o << "    },\n";
+    o << "    \"master_full_system\": {\n";
+    o << "      \"md5\": \"" << report.fingerprints.master_full_system.md5 << "\",\n";
+    o << "      \"sha1\": \"" << report.fingerprints.master_full_system.sha1 << "\",\n";
+    o << "      \"sha256\": \"" << report.fingerprints.master_full_system.sha256 << "\",\n";
+    o << "      \"sha512\": \"" << report.fingerprints.master_full_system.sha512 << "\"\n";
+    o << "    },\n";
+    o << "    \"components\": [\n";
+    for (size_t i = 0; i < report.fingerprints.components.size(); ++i) {
+        const auto& c = report.fingerprints.components[i];
+        o << "      {\n";
+        o << "        \"id\": \"" << JsonEscape(c.id) << "\",\n";
+        o << "        \"name_en\": \"" << JsonEscape(c.name_en) << "\",\n";
+        o << "        \"name_tr\": \"" << JsonEscape(c.name_tr) << "\",\n";
+        o << "        \"summary\": \"" << JsonEscape(c.summary) << "\",\n";
+        o << "        \"md5\": \"" << c.hashes.md5 << "\",\n";
+        o << "        \"sha1\": \"" << c.hashes.sha1 << "\",\n";
+        o << "        \"sha256\": \"" << c.hashes.sha256 << "\",\n";
+        o << "        \"sha512\": \"" << c.hashes.sha512 << "\"\n";
+        o << "      }" << (i + 1 < report.fingerprints.components.size() ? "," : "") << "\n";
+    }
+    o << "    ]\n";
+    o << "  }\n";
     o << "}\n";
     return o.str();
 }

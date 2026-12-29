@@ -13,5 +13,6 @@ struct MinidumpParsed {
 };
 
 MinidumpParsed ParseMinidumpBuffer(const uint8_t* data, size_t len);
+std::vector<std::string> ParseAppCompatCachePaths(const uint8_t* data, size_t len);
 
 } // namespace isittrue

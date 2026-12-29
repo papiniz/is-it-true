@@ -200,6 +200,45 @@ void RunNetworkScanner(const ScanConfig& cfg, const EnvironmentBaseline& base, s
         }
     }
 
+    // IPv6 Dhcpv6DUID MAC Leak & NDIS LWF Check
+    if (cfg.checks.network_ipv6_duid_leak) {
+        std::vector<uint8_t> duid;
+        if (ReadRegBinary(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\Tcpip6\\Parameters",
+                          L"Dhcpv6DUID", duid) && duid.size() >= 14) {
+            // DUID-LLT (type 0x0001) ends with 6-byte link-layer MAC address
+            uint16_t duid_type = static_cast<uint16_t>((duid[0] << 8) | duid[1]);
+            if (duid_type == 1 || duid_type == 3) {
+                std::string duid_mac = FormatMac(duid.data() + duid.size() - 6, 6);
+                bool matches_any_active = false;
+                for (auto* a = addrs; a != nullptr; a = a->Next) {
+                    if (a->PhysicalAddressLength == 6 && FormatMac(a->PhysicalAddress, 6) == duid_mac) {
+                        matches_any_active = true;
+                    }
+                }
+                EvidenceItem dv;
+                dv.id = "NET_DHCPV6_DUID_MAC";
+                dv.layer = LayerId::NETWORK;
+                if (!matches_any_active && duid_mac != "00:00:00:00:00:00") {
+                    dv.status = CheckStatus::ANOMALY;
+                    dv.severity = Severity::MEDIUM;
+                    dv.title_en = "Dhcpv6DUID retains a prior hardware MAC not matching active NICs";
+                    dv.title_tr = "Dhcpv6DUID içinde aktif ağ kartlarıyla uyuşmayan eski MAC izi mevcut";
+                    dv.detail_en = "Embedded DUID MAC=" + duid_mac + " (common MAC-spoof leak when IPv6 DUID is not reset).";
+                    dv.detail_tr = "Gömülü DUID MAC=" + duid_mac + " (IPv6 DUID sıfırlanmadığında kalan MAC sızıntısı).";
+                    dv.weight = 0.58;
+                    dv.confidence = 0.80;
+                } else {
+                    dv.status = CheckStatus::PASS;
+                    dv.title_en = "Dhcpv6DUID MAC consistent with active adapter(s)";
+                    dv.title_tr = "Dhcpv6DUID MAC adresi aktif bağdaştırıcılarla tutarlı";
+                    dv.detail_en = "DUID MAC=" + duid_mac;
+                    dv.detail_tr = "DUID MAC=" + duid_mac;
+                }
+                out.push_back(dv);
+            }
+        }
+    }
+
     if (mac_mismatches == 0 && physical_checked > 0) {
         EvidenceItem pass;
         pass.id = "NET_MAC_CONSISTENT";

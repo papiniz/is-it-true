@@ -90,6 +90,41 @@ void PrintConsoleReport(const ScanReport& report, Language lang) {
             std::cout << "\x1b[33m      " << Tr(lang, "Suppressed because: ", "Bastırılma nedeni: ") << sup << R << "\n";
         }
     }
+
+    if (report.fingerprints.generated) {
+        const auto& fp = report.fingerprints;
+        std::cout << "\n" << B << C << "  --- "
+                  << Tr(lang, "SYSTEM FINGERPRINTS (ONE FINGERPRINT + PER-COMPONENT)", "SİSTEM PARMAK İZLERİ (TEK PARMAK İZİ + PARÇA İMZALARI)")
+                  << " ---" << R << "\n";
+        auto PrintDigestBlock = [&](const char* label, const MultiHashDigest& d) {
+            std::cout << B << "  [" << label << "]" << R << "\n"
+                      << "    MD5    : " << d.md5 << "\n"
+                      << "    SHA1   : " << d.sha1 << "\n"
+                      << "    SHA256 : " << d.sha256 << "\n"
+                      << "    SHA512 : " << d.sha512 << "\n";
+        };
+        PrintDigestBlock(Tr(lang, "ONE FINGERPRINT - HARDWARE ONLY", "TEK PARMAK İZİ - YALNIZCA DONANIM"), fp.master_hardware);
+        PrintDigestBlock(Tr(lang, "ONE FINGERPRINT - FULL SYSTEM", "TEK PARMAK İZİ - TAM SİSTEM"), fp.master_full_system);
+
+        std::cout << "\n  " << B << Tr(lang, "Per-Component Signatures:", "Parça Bazlı İmzalar:") << R << "\n";
+        for (const auto& c : fp.components) {
+            std::cout << "  * " << B << TrStr(lang, c.name_en, c.name_tr) << R
+                      << G << " (" << c.summary << ")" << R << "\n"
+                      << "      MD5=" << c.hashes.md5 << " | SHA1=" << c.hashes.sha1 << "\n"
+                      << "      SHA256=" << c.hashes.sha256 << "\n"
+                      << "      SHA512=" << c.hashes.sha512 << "\n";
+        }
+
+        if (fp.has_baseline_diff) {
+            std::cout << "\n  " << B << Tr(lang, "Baseline Comparison:", "Referans (Baseline) Karşılaştırması:") << R
+                      << " (" << fp.baseline_source_path << ")\n";
+            for (const auto& df : fp.diffs) {
+                const char* dcol = (df.status == "MATCH") ? "\x1b[92m" : "\x1b[91m";
+                std::cout << "    " << dcol << "[" << std::setw(7) << std::left << df.status << "]" << R
+                          << " " << TrStr(lang, df.name_en, df.name_tr) << "\n";
+            }
+        }
+    }
     std::cout << "\n";
 }
 

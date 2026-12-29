@@ -61,6 +61,15 @@ struct ScanChecksConfig {
     bool deep_full_event_logs = false;
     bool deep_execution_artifacts = false;
     bool deep_esp_pe_entropy = false;
+    bool deep_shimcache_sid = false;
+
+    // v2.0 Advanced Integrity Vectors & System Fingerprint
+    bool api_inline_hooks = true;
+    bool cpu_hypervisor_timing = true;
+    bool storage_gpt_ntfs_smart = true;
+    bool network_ipv6_duid_leak = true;
+    bool kernel_bigpool_ci_logs = true;
+    bool fingerprint_enabled = true;
 };
 
 struct ScanConfig {
@@ -70,8 +79,11 @@ struct ScanConfig {
     bool list_checks = false;
     bool show_help = false;
     bool simulate_spoof_fixture = false;
+    bool fingerprint_only = false;
     std::string out_json_path;
     std::string out_html_path;
+    std::string save_baseline_path;
+    std::string compare_baseline_path;
     ScanChecksConfig checks;
 
     void ApplyPreset(ScanPreset p);

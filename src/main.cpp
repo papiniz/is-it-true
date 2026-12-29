@@ -1,4 +1,5 @@
 #include "core/config.hpp"
+#include "core/fingerprint_engine.hpp"
 #include "gui/imgui_app.hpp"
 #include "report/reporters.hpp"
 #include "scanners/scanners.hpp"
@@ -10,7 +11,7 @@ namespace {
 
 void PrintHelp(isittrue::Language lang) {
     using isittrue::Tr;
-    std::cout << "Is It True? (is-it-true) v1.0.0\n"
+    std::cout << "Is It True? (is-it-true) v2.0.0\n"
               << Tr(lang,
                     "Multi-layer HWID Spoofer & Forensic Detector (Dear ImGui GUI + CLI)\n\n",
                     "Çok katmanlı HWID Spoofer ve Adli Analiz Aracı (Dear ImGui Arayüz + CLI)\n\n")
@@ -23,6 +24,9 @@ void PrintHelp(isittrue::Language lang) {
               << "  --enable <check_id>               Enable a specific check\n"
               << "  --disable <check_id>              Disable a specific check\n"
               << "  --list-checks                     List all toggleable check IDs\n"
+              << "  --fingerprint-only                Generate MD5/SHA1/SHA256/SHA512 fingerprints only\n"
+              << "  --save-baseline <path>            Save component fingerprint baseline JSON\n"
+              << "  --compare-baseline <path>         Compare current fingerprints against baseline JSON\n"
               << "  --out-json <path>                 Write full forensic JSON report\n"
               << "  --out-html <path>                 Write self-contained HTML report\n"
               << "  --simulate-spoof                  Run dry-run multi-layer spoof fixture\n"
@@ -68,6 +72,14 @@ int main(int argc, char** argv) {
         });
 
     isittrue::PrintConsoleReport(report, config.language);
+
+    if (!config.save_baseline_path.empty() && report.fingerprints.generated) {
+        if (isittrue::FingerprintEngine::SaveBaselineJson(report.fingerprints, config.save_baseline_path)) {
+            std::cout << "Fingerprint baseline saved to: " << config.save_baseline_path << "\n";
+        } else {
+            std::cerr << "Failed to save baseline: " << config.save_baseline_path << "\n";
+        }
+    }
 
     if (!config.out_json_path.empty()) {
         if (isittrue::WriteJsonReport(report, config.out_json_path)) {

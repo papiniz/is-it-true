@@ -1,5 +1,6 @@
 #include "scanners/scanners.hpp"
 #include "scanners/deep_forensics_scanner.hpp"
+#include "core/fingerprint_engine.hpp"
 #include "core/utils.hpp"
 
 #include <windows.h>
@@ -356,6 +357,87 @@ void RunDeepForensicsScanner(const ScanConfig& cfg, const EnvironmentBaseline&, 
             out.push_back(pass);
         }
     }
+
+    // 4. AppCompatCache (Shimcache) & Machine SID Forensics
+    if (cfg.checks.deep_shimcache_sid) {
+        std::vector<uint8_t> shim_raw;
+        if (ReadRegBinary(HKEY_LOCAL_MACHINE,
+                          L"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\AppCompatCache",
+                          L"AppCompatCache", shim_raw)) {
+            auto paths = ParseAppCompatCachePaths(shim_raw.data(), shim_raw.size());
+            int shim_hits = 0;
+            for (const auto& p : paths) {
+                std::string tag;
+                if (IsKnownSuspiciousArtifactName(ToLower(p), tag)) {
+                    shim_hits++;
+                    EvidenceItem sh;
+                    sh.id = "DEEP_SHIMCACHE_HIT_" + tag;
+                    sh.layer = LayerId::DEEP_FORENSICS;
+                    sh.status = CheckStatus::ANOMALY;
+                    sh.severity = Severity::HIGH;
+                    sh.title_en = "Spoofer/Mapper trace in AppCompatCache (Shimcache): " + tag;
+                    sh.title_tr = "AppCompatCache (Shimcache) içinde Spoofer/Mapper izi: " + tag;
+                    sh.detail_en = p;
+                    sh.detail_tr = p;
+                    sh.weight = 0.78;
+                    sh.confidence = 0.88;
+                    out.push_back(sh);
+                }
+            }
+            if (shim_hits == 0) {
+                EvidenceItem pass;
+                pass.id = "DEEP_SHIMCACHE_CLEAN";
+                pass.layer = LayerId::DEEP_FORENSICS;
+                pass.status = CheckStatus::PASS;
+                pass.title_en = "AppCompatCache (Shimcache) execution cache clean";
+                pass.title_tr = "AppCompatCache (Shimcache) çalıştırma önbelleği temiz";
+                pass.detail_en = "Parsed " + std::to_string(paths.size()) + " Shimcache entries.";
+                pass.detail_tr = std::to_string(paths.size()) + " adet Shimcache kaydı çözümlendi.";
+                out.push_back(pass);
+            }
+        }
+
+        std::string msid = GetMachineSidString();
+        if (!msid.empty()) {
+            EvidenceItem sid_ev;
+            sid_ev.id = "DEEP_MACHINE_SID";
+            sid_ev.layer = LayerId::DEEP_FORENSICS;
+            sid_ev.status = CheckStatus::INFO;
+            sid_ev.title_en = "Windows Machine Account Domain SID recorded";
+            sid_ev.title_tr = "Windows Makine Hesap Etki Alanı SID'si okundu";
+            sid_ev.detail_en = "MachineSID=" + msid;
+            sid_ev.detail_tr = "MachineSID=" + msid;
+            out.push_back(sid_ev);
+        }
+    }
+}
+
+std::vector<std::string> ParseAppCompatCachePaths(const uint8_t* data, size_t len) {
+    std::vector<std::string> paths;
+    if (!data || len < 52) return paths;
+
+    // Windows 10/11 AppCompatCache records use 4-byte tag "10ts" (0x73743031)
+    size_t pos = 0;
+    while (pos + 14 <= len) {
+        if (data[pos] == '1' && data[pos + 1] == '0' && data[pos + 2] == 't' && data[pos + 3] == 's') {
+            uint16_t path_len_bytes = 0;
+            if (pos + 14 <= len) {
+                std::memcpy(&path_len_bytes, data + pos + 12, 2);
+                if (path_len_bytes >= 4 && path_len_bytes <= 2048 && pos + 14 + path_len_bytes <= len) {
+                    std::wstring w(path_len_bytes / sizeof(wchar_t), L'\0');
+                    std::memcpy(w.data(), data + pos + 14, path_len_bytes);
+                    while (!w.empty() && w.back() == L'\0') w.pop_back();
+                    if (!w.empty()) {
+                        paths.push_back(WideToUtf8(w));
+                    }
+                    pos += 14 + path_len_bytes;
+                    continue;
+                }
+            }
+        }
+        pos++;
+    }
+    return paths;
 }
 
 } // namespace isittrue

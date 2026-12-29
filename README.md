@@ -40,9 +40,9 @@ Every check in **Is It True?** can be toggled individually in both the **Dear Im
 
 | Preset | Scope | Typical Speed |
 | :--- | :--- | :--- |
-| **Medium** | Core identity cross-checks: Raw SMBIOS vs WMI/Reg, serial entropy, Code Integrity (DSE/TestSign), random-named drivers, Disk IOCTL vs WMI, Volume Serial, NIC Permanent vs Active MAC, GUID timestamp correlation. | Fast (~1–2s) |
-| **Full** | Everything in Medium **plus** UEFI NVRAM (`BootOrder`, `SetupMode`), EFI System Partition `.efi` signature scan, TCG2 Measured Boot logs, ACPI table checksums, full loaded kernel module Authenticode & `\Driver` namespace checks, BYOVD detection, Raw NVMe Identify, Disk class filters, OUI/LAA MAC, Registry MAC overrides, TPM 2.0 PCR0 & EK cert, GPU DXGI/PCI, Monitor EDID, USBSTOR history. | Standard (~3–6s) |
-| **Deep** | Everything in Full **plus** **BSOD Minidump forensics** (`C:\Windows\Minidump\*.dmp`), full historical Windows Event Logs (`7045`, `104`, `1102`), Prefetch execution artifact traces, and deep section-by-section PE entropy/string inspection of ESP `.efi` binaries. | Thorough (longer) |
+| **Medium** | Core identity cross-checks: Raw SMBIOS vs WMI/Reg, serial entropy, Code Integrity (DSE/TestSign), random-named drivers, NTDLL/Win32 API inline hooks, Disk IOCTL vs WMI, Volume Serial, NIC Permanent vs Active MAC, GUID timestamp correlation, Multi-Hash Fingerprints. | Fast (~1–2s) |
+| **Full** | Everything in Medium **plus** UEFI NVRAM (`BootOrder`, `SetupMode`), EFI System Partition `.efi` signature scan, TCG2 Measured Boot logs, ACPI table checksums, CPUID/SMBIOS Type 4 & RDTSC hypervisor timing, SystemBigPoolInformation & CodeIntegrity logs, Raw NTFS `$Boot` & NVMe SMART Power-On Hours, IPv6 `Dhcpv6DUID` MAC leak check, TPM 2.0 PCR0 & EK cert, GPU DXGI/PCI, Monitor EDID, USBSTOR history. | Standard (~3–6s) |
+| **Deep** | Everything in Full **plus** **BSOD Minidump forensics** (`C:\Windows\Minidump\*.dmp`), full historical Windows Event Logs (`7045`, `104`, `1102`), Prefetch & **AppCompatCache (Shimcache)** execution traces, Machine SID, and deep section-by-section PE entropy/string inspection of ESP `.efi` binaries. | Thorough (longer) |
 | **Custom** | Toggle any individual check on or off in the UI or via `--enable` / `--disable`. | Custom |
 
 ### Suspicious & Random-Named Kernel Driver Detection
@@ -52,6 +52,12 @@ Inspects loaded kernel modules, registered kernel driver services, `\Driver` obj
 - Unbacked in-memory drivers (no file on disk) or untrusted signatures outside `System32\drivers`,
 - Known BYOVD / mapper drivers (`iqvw64e.sys`, `gdrv.sys`, `RTCore64.sys`, `ene.sys`, `WinRing0x64.sys`, etc.),
 - **False-positive protection**: Legitimate abbreviated drivers with valid Microsoft Authenticode signatures in `System32\drivers` are automatically suppressed.
+
+### System & Component Fingerprinting (`MD5 / SHA-1 / SHA-256 / SHA-512`)
+Using Windows CNG (`bcrypt.dll`), **Is It True?** computes cryptographic digests across **MD5, SHA-1, SHA-256, and SHA-512**:
+- **Individual Component Signatures:** Separate hashes for `BIOS/SMBIOS`, `CPU`, `RAM (DIMMs)`, `TPM 2.0`, `Storage/NVMe`, `Physical NICs`, `GPU`, `Monitor EDID`, and `OS Identity (MachineGuid + SID)`.
+- **One Fingerprint (Master):** Both a **Hardware-Only** digest (invariant across Windows reinstalls) and a **Full-System** digest.
+- **Baseline Save & Compare:** Save a known-good `baseline.json` (`--save-baseline` or GUI button) and later diff against it (`--compare-baseline`) to pinpoint exactly which component changed.
 
 ---
 
@@ -92,6 +98,12 @@ Simply double-click `build\Release\IsItTrue.exe` (Run as Administrator for full 
 
 # Run Medium scan with a custom override
 .\build\Release\IsItTrue.exe --cli --preset medium --enable deep_bsod
+
+# Generate only multi-hash fingerprints and save a clean baseline
+.\build\Release\IsItTrue.exe --cli --fingerprint-only --save-baseline baseline.json
+
+# Compare current system fingerprints against a saved baseline
+.\build\Release\IsItTrue.exe --cli --preset medium --compare-baseline baseline.json
 
 # List all toggleable check IDs
 .\build\Release\IsItTrue.exe --list-checks

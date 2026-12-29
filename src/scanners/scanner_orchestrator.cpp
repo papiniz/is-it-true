@@ -1,6 +1,7 @@
 #include "scanners/scanners.hpp"
 #include "core/anomaly_engine.hpp"
 #include "core/environment_classifier.hpp"
+#include "core/fingerprint_engine.hpp"
 #include "core/utils.hpp"
 
 #include <windows.h>
@@ -80,7 +81,7 @@ ScanReport ExecuteScan(const ScanConfig& cfg, ProgressCallback on_progress) {
         return report;
     }
 
-    const int kTotalSteps = 10;
+    const int kTotalSteps = 12;
     auto ReportStep = [&](int idx, const char* en, const char* tr) {
         if (on_progress) on_progress(idx, kTotalSteps, Tr(cfg.language, en, tr));
     };
@@ -88,55 +89,79 @@ ScanReport ExecuteScan(const ScanConfig& cfg, ProgressCallback on_progress) {
     ReportStep(1, "Classifying environment baseline...", "Ortam referansı sınıflandırılıyor...");
     report.baseline = ClassifyEnvironment();
 
-    ReportStep(2, "Scanning EFI / NVRAM / Measured Boot...", "EFI / NVRAM / Measured Boot taranıyor...");
-    if (cfg.checks.efi_nvram_vars || cfg.checks.efi_esp_binaries || cfg.checks.efi_measured_boot_tcg) {
-        RunEfiScanner(cfg, report.baseline, report.items);
+    if (!cfg.fingerprint_only) {
+        ReportStep(2, "Scanning EFI / NVRAM / Measured Boot...", "EFI / NVRAM / Measured Boot taranıyor...");
+        if (cfg.checks.efi_nvram_vars || cfg.checks.efi_esp_binaries || cfg.checks.efi_measured_boot_tcg) {
+            RunEfiScanner(cfg, report.baseline, report.items);
+        }
+
+        ReportStep(3, "Scanning BIOS / SMBIOS / ACPI...", "BIOS / SMBIOS / ACPI taranıyor...");
+        if (cfg.checks.bios_smbios_cross_check || cfg.checks.bios_smbios_entropy_format || cfg.checks.bios_acpi_tables) {
+            RunBiosAcpiScanner(cfg, report.baseline, report.items);
+        }
+
+        ReportStep(4, "Checking CPUID / SMBIOS Type 4 & Hypervisor Timing...", "CPUID / SMBIOS Tip 4 ve Hipervizör Zamanlaması kontrol ediliyor...");
+        if (cfg.checks.cpu_hypervisor_timing) {
+            RunCpuHypervisorScanner(cfg, report.baseline, report.items);
+        }
+
+        ReportStep(5, "Checking NTDLL / Win32 API Inline Hooks...", "NTDLL / Win32 API Inline Kancaları kontrol ediliyor...");
+        if (cfg.checks.api_inline_hooks) {
+            RunMemoryHooksScanner(cfg, report.baseline, report.items);
+        }
+
+        ReportStep(6, "Scanning Kernel modules, BigPool & random-named drivers...", "Kernel modülleri, BigPool ve rastgele isimli sürücüler taranıyor...");
+        if (cfg.checks.kernel_loaded_modules_sig || cfg.checks.kernel_random_driver_names ||
+            cfg.checks.kernel_unlinked_hidden_drivers || cfg.checks.kernel_byovd_artifacts ||
+            cfg.checks.kernel_code_integrity || cfg.checks.kernel_optional_driver_ioctl ||
+            cfg.checks.kernel_bigpool_ci_logs) {
+            RunKernelScanner(cfg, report.baseline, report.items);
+        }
+
+        ReportStep(7, "Scanning Storage / NVMe / SMART / NTFS VBR...", "Depolama / NVMe / SMART / NTFS VBR taranıyor...");
+        if (cfg.checks.storage_cross_ioctl_wmi_reg || cfg.checks.storage_raw_nvme_ata ||
+            cfg.checks.storage_filter_drivers || cfg.checks.storage_volume_serial ||
+            cfg.checks.storage_gpt_ntfs_smart) {
+            RunStorageScanner(cfg, report.baseline, report.items);
+        }
+
+        ReportStep(8, "Scanning Network / NDIS / IPv6 DUID...", "Ağ / NDIS / IPv6 DUID taranıyor...");
+        if (cfg.checks.network_permanent_vs_current_mac || cfg.checks.network_oui_laa_check ||
+            cfg.checks.network_ndis_filters || cfg.checks.network_ipv6_duid_leak) {
+            RunNetworkScanner(cfg, report.baseline, report.items);
+        }
+
+        ReportStep(9, "Scanning TPM & Attestation...", "TPM ve Doğrulama taranıyor...");
+        if (cfg.checks.tpm_capabilities_pcr || cfg.checks.tpm_ek_certificate) {
+            RunTpmScanner(cfg, report.baseline, report.items);
+        }
+
+        ReportStep(10, "Scanning GPU / EDID / USB & Telemetry...", "GPU / EDID / USB ve Telemetri taranıyor...");
+        if (cfg.checks.peripheral_gpu_dxgi_pci || cfg.checks.peripheral_monitor_edid || cfg.checks.peripheral_usb_history) {
+            RunPeripheralScanner(cfg, report.baseline, report.items);
+        }
+        if (cfg.checks.telemetry_guid_timestamp_correlation || cfg.checks.telemetry_basic_event_logs) {
+            RunTelemetryScanner(cfg, report.baseline, report.items);
+        }
+
+        ReportStep(11, "Running Deep Forensics (BSOD Minidumps, Logs, Shimcache)...", "Derin Adli Analiz (BSOD Minidump, Loglar, Shimcache) çalışıyor...");
+        if (cfg.checks.deep_bsod_minidumps || cfg.checks.deep_full_event_logs ||
+            cfg.checks.deep_execution_artifacts || cfg.checks.deep_shimcache_sid) {
+            RunDeepForensicsScanner(cfg, report.baseline, report.items);
+        }
+
+        AnomalyEngine::Evaluate(report);
     }
 
-    ReportStep(3, "Scanning BIOS / SMBIOS / ACPI...", "BIOS / SMBIOS / ACPI taranıyor...");
-    if (cfg.checks.bios_smbios_cross_check || cfg.checks.bios_smbios_entropy_format || cfg.checks.bios_acpi_tables) {
-        RunBiosAcpiScanner(cfg, report.baseline, report.items);
+    ReportStep(12, "Generating Multi-Hash System Fingerprints (MD5/SHA1/SHA256/SHA512)...",
+               "Çoklu Sistem Parmak İzi Üretiliyor (MD5/SHA1/SHA256/SHA512)...");
+    if (cfg.checks.fingerprint_enabled || cfg.fingerprint_only) {
+        report.fingerprints = FingerprintEngine::CollectAll();
+        if (!cfg.compare_baseline_path.empty()) {
+            std::string berr;
+            FingerprintEngine::CompareWithBaselineJson(report.fingerprints, cfg.compare_baseline_path, berr);
+        }
     }
-
-    ReportStep(4, "Scanning Kernel modules & random-named drivers...", "Kernel modülleri ve rastgele isimli sürücüler taranıyor...");
-    if (cfg.checks.kernel_loaded_modules_sig || cfg.checks.kernel_random_driver_names ||
-        cfg.checks.kernel_unlinked_hidden_drivers || cfg.checks.kernel_byovd_artifacts ||
-        cfg.checks.kernel_code_integrity || cfg.checks.kernel_optional_driver_ioctl) {
-        RunKernelScanner(cfg, report.baseline, report.items);
-    }
-
-    ReportStep(5, "Scanning Storage / NVMe / SMART...", "Depolama / NVMe / SMART taranıyor...");
-    if (cfg.checks.storage_cross_ioctl_wmi_reg || cfg.checks.storage_raw_nvme_ata ||
-        cfg.checks.storage_filter_drivers || cfg.checks.storage_volume_serial) {
-        RunStorageScanner(cfg, report.baseline, report.items);
-    }
-
-    ReportStep(6, "Scanning Network / NDIS / MAC...", "Ağ / NDIS / MAC taranıyor...");
-    if (cfg.checks.network_permanent_vs_current_mac || cfg.checks.network_oui_laa_check || cfg.checks.network_ndis_filters) {
-        RunNetworkScanner(cfg, report.baseline, report.items);
-    }
-
-    ReportStep(7, "Scanning TPM & Attestation...", "TPM ve Doğrulama taranıyor...");
-    if (cfg.checks.tpm_capabilities_pcr || cfg.checks.tpm_ek_certificate) {
-        RunTpmScanner(cfg, report.baseline, report.items);
-    }
-
-    ReportStep(8, "Scanning GPU / EDID / USB...", "GPU / EDID / USB taranıyor...");
-    if (cfg.checks.peripheral_gpu_dxgi_pci || cfg.checks.peripheral_monitor_edid || cfg.checks.peripheral_usb_history) {
-        RunPeripheralScanner(cfg, report.baseline, report.items);
-    }
-
-    ReportStep(9, "Scanning Registry & Telemetry...", "Kayıt Defteri ve Telemetri taranıyor...");
-    if (cfg.checks.telemetry_guid_timestamp_correlation || cfg.checks.telemetry_basic_event_logs) {
-        RunTelemetryScanner(cfg, report.baseline, report.items);
-    }
-
-    ReportStep(10, "Running Deep Forensics (BSOD Minidumps & Logs)...", "Derin Adli Analiz (BSOD Minidump & Loglar) çalışıyor...");
-    if (cfg.checks.deep_bsod_minidumps || cfg.checks.deep_full_event_logs || cfg.checks.deep_execution_artifacts) {
-        RunDeepForensicsScanner(cfg, report.baseline, report.items);
-    }
-
-    AnomalyEngine::Evaluate(report);
 
     auto t1 = std::chrono::steady_clock::now();
     report.duration_ms = static_cast<uint64_t>(

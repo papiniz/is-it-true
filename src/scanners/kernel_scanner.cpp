@@ -4,6 +4,7 @@
 
 #include <windows.h>
 #include <winternl.h>
+#include <winevt.h>
 #include <algorithm>
 #include <cstring>
 #include <set>
@@ -538,6 +539,88 @@ void RunKernelScanner(const ScanConfig& cfg, const EnvironmentBaseline& base, st
                 }
             }
             CloseHandle(hDrv);
+        }
+    }
+
+    // 5. BigPool & CodeIntegrity Operational Logs (3001/3002/3033/3077)
+    if (cfg.checks.kernel_bigpool_ci_logs) {
+        HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        if (ntdll) {
+            auto pNtQuery = reinterpret_cast<PFN_NtQuerySystemInformation>(
+                GetProcAddress(ntdll, "NtQuerySystemInformation"));
+            if (pNtQuery) {
+                ULONG sz = 1024 * 1024;
+                std::vector<uint8_t> bp(sz);
+                ULONG ret = 0;
+                NTSTATUS st = pNtQuery(66 /*SystemBigPoolInformation*/, bp.data(), sz, &ret);
+                if (st == static_cast<NTSTATUS>(0xC0000004L) && ret > sz) {
+                    bp.resize(ret + 65536);
+                    st = pNtQuery(66, bp.data(), static_cast<ULONG>(bp.size()), &ret);
+                }
+                if (st == 0 && ret >= sizeof(ULONG)) {
+                    struct BIGPOOL_ENTRY_LOCAL {
+                        PVOID VirtualAddress;
+                        ULONG_PTR SizeInBytes;
+                        CHAR Tag[4];
+                        UCHAR NonPaged;
+                        UCHAR Reserved[3];
+                    };
+                    ULONG count = *reinterpret_cast<ULONG*>(bp.data());
+                    auto* entries = reinterpret_cast<BIGPOOL_ENTRY_LOCAL*>(bp.data() + sizeof(ULONG_PTR));
+                    int suspicious_pool = 0;
+                    for (ULONG i = 0; i < count && (sizeof(ULONG_PTR) + (i + 1) * sizeof(BIGPOOL_ENTRY_LOCAL)) <= bp.size(); ++i) {
+                        // NonPaged large pool with 'enoN' ("None") tag >= 2 MB is often manual-mapped driver pool
+                        if (entries[i].NonPaged && entries[i].SizeInBytes >= (2ULL * 1024 * 1024) &&
+                            std::memcmp(entries[i].Tag, "enoN", 4) == 0) {
+                            suspicious_pool++;
+                        }
+                    }
+                    EvidenceItem bpe;
+                    bpe.id = "KERNEL_BIGPOOL_SCAN";
+                    bpe.layer = LayerId::KERNEL;
+                    if (suspicious_pool > 0) {
+                        bpe.status = CheckStatus::ANOMALY;
+                        bpe.severity = Severity::MEDIUM;
+                        bpe.title_en = "Large untagged NonPaged BigPool allocation ('None' >= 2MB)";
+                        bpe.title_tr = "Büyük etiketsiz NonPaged BigPool tahsisi ('None' >= 2MB)";
+                        bpe.detail_en = "Count=" + std::to_string(suspicious_pool);
+                        bpe.detail_tr = "Adet=" + std::to_string(suspicious_pool);
+                        bpe.weight = 0.55;
+                        bpe.confidence = 0.72;
+                    } else {
+                        bpe.status = CheckStatus::PASS;
+                        bpe.title_en = "SystemBigPoolInformation clean (no suspicious 'None' >=2MB pools)";
+                        bpe.title_tr = "SystemBigPoolInformation temiz (şüpheli >=2MB 'None' havuzu yok)";
+                        bpe.detail_en = "Inspected " + std::to_string(count) + " BigPool entries.";
+                        bpe.detail_tr = std::to_string(count) + " BigPool girdisi incelendi.";
+                    }
+                    out.push_back(bpe);
+                }
+            }
+        }
+
+        // CodeIntegrity Operational blocked/unsigned driver events
+        EVT_HANDLE hCi = EvtQuery(nullptr, L"Microsoft-Windows-CodeIntegrity/Operational",
+                                  L"*[System[(EventID=3001 or EventID=3002 or EventID=3033 or EventID=3077)]]",
+                                  EvtQueryChannelPath | EvtQueryReverseDirection);
+        if (hCi) {
+            EVT_HANDLE evts[32]{};
+            DWORD got = 0;
+            int blocked_hits = 0;
+            if (EvtNext(hCi, 32, evts, 2000, 0, &got)) {
+                blocked_hits = static_cast<int>(got);
+                for (DWORD i = 0; i < got; ++i) EvtClose(evts[i]);
+            }
+            EvtClose(hCi);
+            EvidenceItem ci_ev;
+            ci_ev.id = "KERNEL_CI_OPERATIONAL_LOG";
+            ci_ev.layer = LayerId::KERNEL;
+            ci_ev.status = CheckStatus::INFO;
+            ci_ev.title_en = "CodeIntegrity Operational blocked-driver log checked";
+            ci_ev.title_tr = "CodeIntegrity Operational engellenen sürücü günlüğü incelendi";
+            ci_ev.detail_en = "Recent CI block/enforcement events (3001/3002/3033/3077): " + std::to_string(blocked_hits);
+            ci_ev.detail_tr = "Son CI engelleme/denetim olayları (3001/3002/3033/3077): " + std::to_string(blocked_hits);
+            out.push_back(ci_ev);
         }
     }
 }

@@ -375,6 +375,115 @@ void RunStorageScanner(const ScanConfig& cfg, const EnvironmentBaseline& base, s
             out.push_back(vs);
         }
     }
+
+    // Raw NTFS $Boot Volume Serial + GPT MountedDevices + NVMe SMART Health
+    if (cfg.checks.storage_gpt_ntfs_smart) {
+        DWORD api_vol_serial = 0;
+        bool got_api_vol = GetVolumeInformationW(L"C:\\", nullptr, 0, &api_vol_serial, nullptr, nullptr, nullptr, 0) != FALSE;
+
+        HANDLE hVol = CreateFileW(L"\\\\.\\C:", GENERIC_READ,
+                                  FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                  nullptr, OPEN_EXISTING, 0, nullptr);
+        if (hVol == INVALID_HANDLE_VALUE) {
+            EvidenceItem sk;
+            sk.id = "STORAGE_RAW_NTFS_BOOT";
+            sk.layer = LayerId::STORAGE;
+            sk.status = base.is_elevated_admin ? CheckStatus::INFO : CheckStatus::SKIPPED;
+            sk.title_en = "Raw NTFS $Boot sector check requires Administrator";
+            sk.title_tr = "Ham NTFS $Boot sektör kontrolü Yönetici yetkisi gerektirir";
+            sk.detail_en = "Could not open \\\\.\\C: for direct VBR verification.";
+            sk.detail_tr = "Doğrudan VBR doğrulaması için \\\\.\\C: açılamadı.";
+            out.push_back(sk);
+        } else {
+            uint8_t sec[512]{};
+            DWORD rd = 0;
+            if (ReadFile(hVol, sec, sizeof(sec), &rd, nullptr) && rd == 512) {
+                if (std::memcmp(sec + 3, "NTFS    ", 8) == 0 && got_api_vol) {
+                    uint32_t raw_vbr_sn = 0;
+                    std::memcpy(&raw_vbr_sn, sec + 0x48, 4);
+                    char a[16], b[16];
+                    std::snprintf(a, sizeof(a), "%08X", api_vol_serial);
+                    std::snprintf(b, sizeof(b), "%08X", raw_vbr_sn);
+                    EvidenceItem vbr;
+                    vbr.id = "STORAGE_RAW_NTFS_BOOT";
+                    vbr.layer = LayerId::STORAGE;
+                    if (raw_vbr_sn != api_vol_serial) {
+                        vbr.status = CheckStatus::ANOMALY;
+                        vbr.severity = Severity::HIGH;
+                        vbr.title_en = "C:\\ GetVolumeInformation != Raw NTFS $Boot serial";
+                        vbr.title_tr = "C:\\ GetVolumeInformation != Ham NTFS $Boot seri no";
+                        vbr.detail_en = std::string("API=") + a + ", RawVBR=" + b;
+                        vbr.detail_tr = std::string("API=") + a + ", HamVBR=" + b;
+                        vbr.weight = 0.84;
+                        vbr.confidence = 0.92;
+                    } else {
+                        vbr.status = CheckStatus::PASS;
+                        vbr.title_en = "Raw NTFS $Boot serial matches GetVolumeInformation";
+                        vbr.title_tr = "Ham NTFS $Boot seri numarası GetVolumeInformation ile uyumlu";
+                        vbr.detail_en = std::string("VBR Serial=") + b;
+                        vbr.detail_tr = std::string("VBR Seri=") + b;
+                    }
+                    out.push_back(vbr);
+                }
+            }
+            CloseHandle(hVol);
+        }
+
+        // Check NVMe SMART Power-On Hours via StorageDeviceProtocolSpecificProperty
+        for (int i = 0; i < 4; ++i) {
+            wchar_t dp[64]{};
+            swprintf_s(dp, L"\\\\.\\PhysicalDrive%d", i);
+            HANDLE hD = CreateFileW(dp, GENERIC_READ | GENERIC_WRITE,
+                                    FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+            if (hD == INVALID_HANDLE_VALUE) continue;
+
+            // Query NVMe Health Information Log (LogPage = 0x02)
+            constexpr DWORD kHdrSz = offsetof(STORAGE_PROPERTY_QUERY, AdditionalParameters) +
+                                     sizeof(STORAGE_PROTOCOL_SPECIFIC_DATA);
+            std::vector<uint8_t> qbuf(kHdrSz + 512, 0);
+            auto* q = reinterpret_cast<STORAGE_PROPERTY_QUERY*>(qbuf.data());
+            q->PropertyId = StorageDeviceProtocolSpecificProperty;
+            q->QueryType = PropertyStandardQuery;
+            auto* psd = reinterpret_cast<STORAGE_PROTOCOL_SPECIFIC_DATA*>(q->AdditionalParameters);
+            psd->ProtocolType = ProtocolTypeNvme;
+            psd->DataType = NVMeDataTypeLogPage;
+            psd->ProtocolDataRequestValue = 0x02; // SMART / Health Log
+            psd->ProtocolDataRequestSubValue = 0xFFFFFFFF;
+            psd->ProtocolDataOffset = sizeof(STORAGE_PROTOCOL_SPECIFIC_DATA);
+            psd->ProtocolDataLength = 512;
+
+            DWORD ret_b = 0;
+            if (DeviceIoControl(hD, IOCTL_STORAGE_QUERY_PROPERTY, qbuf.data(), static_cast<DWORD>(qbuf.size()),
+                                qbuf.data(), static_cast<DWORD>(qbuf.size()), &ret_b, nullptr)) {
+                auto* out_desc = reinterpret_cast<STORAGE_PROTOCOL_DATA_DESCRIPTOR*>(qbuf.data());
+                if (out_desc->ProtocolSpecificData.ProtocolDataOffset > 0 &&
+                    ret_b >= offsetof(STORAGE_PROTOCOL_DATA_DESCRIPTOR, ProtocolSpecificData) +
+                             out_desc->ProtocolSpecificData.ProtocolDataOffset + 144) {
+                    const uint8_t* smart = reinterpret_cast<const uint8_t*>(&out_desc->ProtocolSpecificData) +
+                                           out_desc->ProtocolSpecificData.ProtocolDataOffset;
+                    uint64_t poh = 0;
+                    std::memcpy(&poh, smart + 128, 8);
+                    uint64_t now_u = static_cast<uint64_t>(_time64(nullptr));
+                    bool old_os = (base.os_install_date_unix > 0 && now_u > base.os_install_date_unix + 7 * 86400ULL);
+                    if (poh == 0 && old_os && !base.is_vm) {
+                        EvidenceItem sm;
+                        sm.id = "STORAGE_NVME_SMART_ZERO_POH_" + std::to_string(i);
+                        sm.layer = LayerId::STORAGE;
+                        sm.status = CheckStatus::ANOMALY;
+                        sm.severity = Severity::MEDIUM;
+                        sm.title_en = "PhysicalDrive" + std::to_string(i) + ": NVMe SMART PowerOnHours=0 despite older OS install";
+                        sm.title_tr = "PhysicalDrive" + std::to_string(i) + ": Eski OS kurulumuna rağmen NVMe SMART PowerOnHours=0";
+                        sm.detail_en = "PowerOnHours=0 (possible zeroed/hooked NVMe SMART response).";
+                        sm.detail_tr = "PowerOnHours=0 (sıfırlanmış veya kancalanmış NVMe SMART yanıtı olabilir).";
+                        sm.weight = 0.45;
+                        sm.confidence = 0.72;
+                        out.push_back(sm);
+                    }
+                }
+            }
+            CloseHandle(hD);
+        }
+    }
 }
 
 } // namespace isittrue
